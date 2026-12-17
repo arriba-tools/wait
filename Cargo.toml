@@ -1,6 +1,6 @@
 [package]
 name = "wait-arriba"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Wait for processes, idle cores, CPU and memory thresholds, files, and log lines, here or on another machine"
 license = "MIT"
