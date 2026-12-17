@@ -1,0 +1,129 @@
+---
+name: wait-arriba
+description: Wait for log lines, files, processes, systemd units, idle cores, an idle machine, or CPU and memory thresholds, here or on another machine, with the wait-arriba CLI. Use it instead of a sleep loop, an until loop, or a sleep followed by another check whenever a task has to wait for something.
+---
+
+# wait-arriba
+
+`wait-arriba` blocks until something happens, then exits with a status that says what ended the
+wait. One call replaces a `while` or `until ... sleep` loop, or a `sleep` followed by another check
+in a later turn. This guide is written for AI agents and describes the version that printed it.
+
+## Rules
+
+- Never write a sleep loop, and never sleep and check again in a later turn. Each poll sends your
+  whole context again. Start one `wait-arriba` call and go on when it exits.
+- Run a wait that may outlast your shell tool's limit as a background task.
+- Pass `--timeout` to every wait, so a wait for something that never happens still ends.
+- When what you wait for comes from a process, add `--while-pid` or `--while-proc`, so a crash
+  ends the wait at once rather than at the timeout.
+- Branch on the exit status, not on the output.
+
+## Exit Status
+
+| Status | Meaning | Next step |
+|--------|---------|-----------|
+| 0 | The wait ended as asked | Go on |
+| 1 | wait-arriba failed, as on a bad pattern | Read the error |
+| 2 | Bad arguments | Fix the command |
+| 3 | `--timeout` passed first | Find out why before waiting again |
+| 4 | The `--on` machine stopped answering | Check the machine |
+| 5 | What `--while-pid`, `--while-proc`, or `--while-unit` named stopped first | Read its log for the failure |
+
+A command after `--` runs once the wait ends with 0, and its status becomes wait-arriba's. Every
+wait first prints `Waiting for ...` on stderr, and once it ends prints one line saying what ended
+it. `--json` prints that as one JSON document instead.
+
+## Logs and Files
+
+```bash
+wait-arriba log run.log -p 'converged|Traceback' --timeout 2h
+wait-arriba log run.log -p '^done' -n 3 --timeout 1h
+wait-arriba log run.log -p 'epoch 10' --while-pid 4242 --timeout 6h
+wait-arriba log run.log -p 'e = 8 ' --full --while-proc pair_deltas --timeout 3h
+wait-arriba file out/job.done --timeout 12h
+wait-arriba file build.lock --gone --timeout 30m
+```
+
+- `log` counts only lines added after it starts, unless `--existing` counts those already there.
+- The log need not exist yet, and a log that is truncated or replaced is read from its start.
+- `log` prints the lines that matched, so there is no need to `tail` the log afterwards.
+- A pattern is a regular expression, matched anywhere in a line unless anchored.
+
+## Processes and Units
+
+```bash
+wait-arriba pid 4242 4243 --timeout 1h
+wait-arriba pid 4242 4243 --any --timeout 1h
+wait-arriba proc benchmark_zlib --for 30s --timeout 2h
+wait-arriba proc --full 'dl.py core' --timeout 1h
+wait-arriba proc --started --full 'serve --port 8080' --timeout 5m
+wait-arriba unit bench-run.service --timeout 24h
+```
+
+- `pid` waits for every process to exit, or the first with `--any`. The kernel reports each
+  exit, so the wait ends at once.
+- `proc` matches process names, or whole command lines with `--full` as `pgrep -f` does. It never
+  matches itself or the shells that started it. `--for` makes the state hold that long, so a
+  queue that starts its next job at once does not end the wait.
+- `unit` waits for a systemd unit to stop and prints its result, such as
+  `failed (exit-code, status 1)`. It reads the user's units, or the system's with `--system`. A
+  transient unit from `systemd-run` that is gone counts as stopped.
+
+## Busy Machines
+
+Before a benchmark, wait for the machine to go quiet instead of checking `uptime` or `top`:
+
+```bash
+wait-arriba print
+wait-arriba idle --for 1m --timeout 2h
+wait-arriba cores --timeout 2h -- taskset -c {cpus} ./bench
+wait-arriba cores -n 2 --pcore --below 5% --for 30s --timeout 2h
+wait-arriba cores --cpus 2 --timeout 1h
+wait-arriba cpu --below 20% --for 30s --timeout 1h
+wait-arriba mem --available-above 8GiB --for 1m --timeout 1h
+wait-arriba mem --used-below 50% --timeout 1h
+```
+
+- `print` shows the numbers these waits compare against: each core's CPUs and how busy each one
+  was over a second, total CPU use, and memory. Read it before picking thresholds.
+- `idle` waits for every CPU to stay below `--below`, 10% unless set, for `--for`, 10 s unless set.
+- `cores` waits for physical cores whose every CPU, hyperthreads included, stays idle. It names
+  them, and fills `{cpus}` (as `2,6`) and `{mask}` (as `0x44`) into the command after `--`.
+  `{mask}` suits `start /affinity` on Windows. `--cpus 2` waits for the core holding CPU 2, and
+  `--pcore` skips efficiency cores.
+- `cpu` measures every CPU together, or those in `--cpus`, where 100% means all of them busy.
+- `mem` takes one of `--used-below`, `--used-above`, `--available-below`, or `--available-above`,
+  as a share such as `50%` or a size such as `8GiB`.
+- A busy check during `--for` starts the count again, so a short burst is never averaged away.
+
+## Another Machine
+
+```bash
+wait-arriba print --on build-box
+wait-arriba idle --on build-box --for 1m --timeout 6h
+wait-arriba log /srv/runs/a.log -p done --on build-box --timeout 12h
+wait-arriba unit bench.service --on build-box --misses 12 --timeout 24h
+```
+
+- `--on` runs `wait-arriba print --raw` on the machine at each check, through
+  `ssh -o BatchMode=yes {host} wait-arriba`, so wait-arriba must be installed there too. The
+  waiting stays here, and no single remote call runs longer than a minute.
+- `WAIT_ARRIBA_REMOTE` replaces that command, with `{host}` where the machine's name goes, as in
+  `ssh -p 2222 {host} .cargo/bin/wait-arriba`.
+- Checks go every 10 s unless `--interval` says otherwise. After `--misses` checks in a row get
+  no answer, 6 unless set, the wait exits 4.
+
+## Upgrade
+
+`wait-arriba upgrade --check` reports whether a newer release is out. `wait-arriba upgrade` installs
+it in place and exports the installed skills again. Run it only when the user asks.
+
+## Gotchas
+
+1. **A wait without `--timeout` can run forever.** Always pass one.
+2. **`log` ignores what is already in the log.** Pass `--existing` when the line may have been
+   written before the wait started.
+3. **A process name is at most 15 characters on Linux**, so match longer names with `--full`.
+4. **`{cpus}` and `{mask}` come only from `cores`.** Any other wait refuses them.
+5. **CPU waits need two checks** before the first reading, so they take at least one interval.
