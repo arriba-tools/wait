@@ -11,8 +11,8 @@ in a later turn. This guide is written for AI agents and describes the version t
 
 ## Rules
 
-- Never write a sleep loop, and never sleep and check again in a later turn. Each poll sends your
-  whole context again. Start one `wait-arriba` call and go on when it exits.
+- Start one `wait-arriba` call and go on when it exits, rather than a sleep loop or a sleep and
+  another check in a later turn. Each poll sends your whole context again.
 - Run a wait that may outlast your shell tool's limit as a background task.
 - Pass `--timeout` to every wait, so a wait for something that never happens still ends.
 - When what you wait for comes from a process, add `--while-pid` or `--while-proc`, so a crash
