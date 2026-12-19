@@ -124,7 +124,7 @@ pub struct LogArgs {
     pub file: String,
 
     /// Regular expression a new line must match
-    #[arg(short, long)]
+    #[arg(short, long, visible_alias = "match")]
     pub pattern: String,
 
     /// Wait for this many matching lines

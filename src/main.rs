@@ -464,5 +464,6 @@ mod tests {
             Some(ErrorKind::ValueValidation)
         );
         assert!(kind("wait-arriba pid 42 --while-pid 7 --timeout 1h30m").is_none());
+        assert!(kind("wait-arriba log run.log --match done").is_none());
     }
 }
