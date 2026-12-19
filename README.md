@@ -5,7 +5,8 @@
 [![codecov](https://codecov.io/gh/arriba-tools/wait/graph/badge.svg)](https://codecov.io/gh/arriba-tools/wait)
 
 A CLI that blocks until something happens: a line in a log, a file, a process or a systemd unit
-ending, an idle core, an idle machine, or CPU or memory use crossing a threshold and staying there.
+ending, an idle core, an idle machine, or CPU use, memory use, or disk space crossing a threshold
+and staying there.
 It works the same on Linux, macOS, and Windows, and can watch another machine over ssh.
 
 It replaces the `until ... sleep` loops scripts and coding agents write by hand. Each wait is one
@@ -65,7 +66,7 @@ Add this line to `~/.claude/CLAUDE.md` so Claude Code reaches for `wait-arriba` 
 sleep loop:
 
 ```
-* Use `wait-arriba` whenever a task waits for something, such as a log line, a file, a process or systemd unit ending, an idle core or machine, or a CPU or memory threshold, here or on another machine, rather than a sleep loop. Run `wait-arriba --skill` for a guide to the commands.
+* Use `wait-arriba` whenever a task waits for something, such as a log line, a file, a process or systemd unit ending, an idle core or machine, or a CPU, memory, or disk space threshold, here or on another machine, rather than a sleep loop. Run `wait-arriba --skill` for a guide to the commands.
 ```
 
 ## Usage
@@ -107,14 +108,15 @@ gone as stopped.
 | `cores` | `-n` physical cores, one by default, have every CPU below `--below` |
 | `cpu --below <PCT>` or `--above <PCT>` | CPU use, of all CPUs or of `--cpus`, crosses the line |
 | `mem --available-above <AMOUNT>` | Memory crosses the line, with `--used-below`, `--used-above`, and `--available-below` too |
-| `print` | Nothing: it prints the numbers these waits compare against, and exits |
+| `disk [PATH] --available-below <AMOUNT>` | The space left on the disk holding `PATH`, the current folder by default, crosses the line, with `--available-above` too |
+| `print` | Nothing: it prints the CPU and memory numbers these waits compare against, and exits |
 
 Each of these must hold for `--for`, 10 s by default, and one busy check in that time starts the
 count again. A CPU's use is its busy share of the time between two checks, and `cpu` counts 100% as
 every measured CPU busy. `cores` counts a core as idle only when every one of its hyperthreads is,
 so a benchmark pinned to it has the core to itself. `--pcore` skips efficiency cores, and `--cpus`
-picks the cores holding the CPUs listed. An amount is a share of memory, as `50%`, or a size, as
-`8GiB`.
+picks the cores holding the CPUs listed. An amount is a share of memory or of the disk, as `50%`,
+or a size, as `8GiB`.
 
 ### Options
 
@@ -196,6 +198,12 @@ Wait for memory to free up before starting a large job:
 wait-arriba mem --available-above 16GiB --for 30s --timeout 1h -- ./big-job
 ```
 
+Stop a job before it fills its disk:
+
+```
+wait-arriba disk /data --available-below 20GiB --while-pid 4242 --timeout 24h -- kill 4242
+```
+
 ## How it measures
 
 | | Linux | macOS | Windows |
@@ -203,6 +211,7 @@ wait-arriba mem --available-above 16GiB --for 30s --timeout 1h -- ./big-job
 | CPU time | `/proc/stat` | `host_processor_info` | `NtQuerySystemInformation` |
 | Cores | `thread_siblings_list`, and `cpu_core` or `cpu_capacity` for kinds | `hw.perflevel` counts | `GetLogicalProcessorInformationEx` |
 | Available memory | `MemAvailable` | Total less app, wired, and compressed memory, as Activity Monitor counts it | `GlobalMemoryStatusEx` |
+| Disk space | `statvfs` | `statfs` | `GetDiskFreeSpaceExW` |
 | Processes | `/proc` | `libproc`, and `KERN_PROCARGS2` for command lines | Toolhelp, and the process's command line |
 | Process exit | pidfd | kqueue | Process handle |
 

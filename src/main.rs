@@ -147,6 +147,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 a.common,
             )
         }
+        Command::Disk(a) => {
+            let (above, limit) = match (a.available_below, a.available_above) {
+                (Some(below), _) => (false, below),
+                (_, Some(above)) => (true, above),
+                _ => unreachable!("clap requires --available-below or --available-above"),
+            };
+            (
+                Box::new(cond::Disk::new(a.path, above, limit, a.hold)),
+                a.common,
+            )
+        }
     };
     waiting(condition, common, cli.json)
 }
@@ -454,6 +465,11 @@ mod tests {
             kind("wait-arriba mem --used-below 50% --available-above 8G"),
             Some(ErrorKind::ArgumentConflict)
         );
+        assert_eq!(
+            kind("wait-arriba disk /data"),
+            Some(ErrorKind::MissingRequiredArgument)
+        );
+        assert!(kind("wait-arriba disk --available-below 10%").is_none());
         assert_eq!(kind("wait-arriba pid 0"), Some(ErrorKind::ValueValidation));
         assert_eq!(
             kind("wait-arriba pid 4294967294"),

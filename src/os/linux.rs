@@ -2,13 +2,15 @@
 
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
+use std::ffi::CString;
 use std::fs;
+use std::mem::zeroed;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use super::{ProcInfo, parse};
-use crate::stats::{Core, Counters, CpuTime, Kind, group_cores};
+use crate::stats::{Core, Counters, CpuTime, Kind, Space, group_cores};
 use crate::units::cpu_list;
 
 pub fn counters() -> Result<Counters> {
@@ -106,6 +108,21 @@ pub fn processes(full: bool) -> Result<Vec<ProcInfo>> {
         });
     }
     Ok(out)
+}
+
+/// The space on the disk holding `path`, from statvfs.
+pub fn disk(path: &str) -> Result<Space> {
+    let c_path = CString::new(path).with_context(|| format!("{path} holds a NUL byte"))?;
+    let mut stat: libc::statvfs = unsafe { zeroed() };
+    if unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) } != 0 {
+        return Err(std::io::Error::last_os_error())
+            .with_context(|| format!("Failed to read the space on {path}"));
+    }
+    let block = stat.f_frsize as u64;
+    Ok(Space {
+        total: stat.f_blocks as u64 * block,
+        available: stat.f_bavail as u64 * block,
+    })
 }
 
 pub fn alive(pid: u32) -> bool {

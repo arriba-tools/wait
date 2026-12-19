@@ -1,5 +1,5 @@
-//! What one check reads: the counters, and the processes, units, files, and log lines a wait asks
-//! about. A check on another machine sends its probes there and reads back the snapshot.
+//! What one check reads: the counters, and the processes, units, files, disks, and log lines a wait
+//! asks about. A check on another machine sends its probes there and reads back the snapshot.
 
 use anyhow::{Context, Result, bail};
 use regex::Regex;
@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::process::Command;
 
 use crate::os;
-use crate::stats::Counters;
+use crate::stats::{Counters, Space};
 
 /// Processes whose name, or whole command line with `full`, matches a regular expression.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -50,6 +50,9 @@ pub struct Probes {
     pub units: Vec<UnitQuery>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    /// Paths whose disk's space to read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disks: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<LogQuery>,
 }
@@ -144,6 +147,8 @@ pub struct Snapshot {
     #[serde(default)]
     pub files: Vec<(String, bool)>,
     #[serde(default)]
+    pub disks: Vec<(String, Space)>,
+    #[serde(default)]
     pub log: Option<LogRead>,
 }
 
@@ -161,6 +166,10 @@ impl Snapshot {
 
     pub fn exists(&self, path: &str) -> bool {
         self.files.iter().any(|(p, exists)| p == path && *exists)
+    }
+
+    pub fn disk_of(&self, path: &str) -> Option<&Space> {
+        self.disks.iter().find(|(p, _)| p == path).map(|(_, s)| s)
     }
 }
 
@@ -191,6 +200,11 @@ pub fn take(probes: &Probes) -> Result<Snapshot> {
         .iter()
         .map(|path| (path.clone(), std::path::Path::new(path).exists()))
         .collect();
+    let disks = probes
+        .disks
+        .iter()
+        .map(|path| Ok((path.clone(), os::disk(path)?)))
+        .collect::<Result<_>>()?;
     let log = probes.log.as_ref().map(read_log).transpose()?;
     let counters = probes.counters.then(os::counters).transpose()?;
     Ok(Snapshot {
@@ -199,6 +213,7 @@ pub fn take(probes: &Probes) -> Result<Snapshot> {
         procs,
         units,
         files,
+        disks,
         log,
     })
 }
@@ -453,16 +468,31 @@ mod tests {
         std::fs::write(&file, "").unwrap();
         let there = file.to_string_lossy().into_owned();
         let missing = dir.path().join("missing").to_string_lossy().into_owned();
+        let folder = dir.path().to_string_lossy().into_owned();
         let snapshot = take(&Probes {
             counters: true,
             pids: vec![std::process::id(), 999_999_999],
             files: vec![there.clone(), missing.clone()],
+            disks: vec![there.clone(), folder.clone()],
             ..Probes::default()
         })
         .unwrap();
         assert_eq!(snapshot.alive, [std::process::id()]);
         assert!(snapshot.exists(&there));
         assert!(!snapshot.exists(&missing));
+        // A file is measured by the disk holding it.
+        let space = snapshot.disk_of(&there).unwrap();
+        assert!(space.total >= space.available && space.available > 0);
+        assert_eq!(space.total, snapshot.disk_of(&folder).unwrap().total);
+        let err = take(&Probes {
+            disks: vec![missing.clone()],
+            ..Probes::default()
+        })
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("Failed to read the space on"),
+            "{err:#}"
+        );
         let counters = snapshot.counters.unwrap();
         assert!(!counters.cpus.is_empty());
         assert!(counters.memory.total >= counters.memory.available);

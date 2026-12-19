@@ -1,6 +1,6 @@
 ---
 name: wait-arriba
-description: Wait for log lines, files, processes, systemd units, idle cores, an idle machine, or CPU and memory thresholds, here or on another machine, with the wait-arriba CLI. Use it instead of a sleep loop, an until loop, or a sleep followed by another check whenever a task has to wait for something.
+description: Wait for log lines, files, processes, systemd units, idle cores, an idle machine, or CPU, memory, and disk space thresholds, here or on another machine, with the wait-arriba CLI. Use it instead of a sleep loop, an until loop, or a sleep followed by another check whenever a task has to wait for something.
 ---
 
 # wait-arriba
@@ -96,6 +96,19 @@ wait-arriba mem --used-below 50% --timeout 1h
 - `mem` takes one of `--used-below`, `--used-above`, `--available-below`, or `--available-above`,
   as a share such as `50%` or a size such as `8GiB`.
 - A busy check during `--for` starts the count again, so a short burst is never averaged away.
+
+## Disk Space
+
+```bash
+wait-arriba disk /data --available-below 20GiB --while-pid 4242 --timeout 24h -- kill 4242
+wait-arriba disk ~/Downloads --available-above 50GiB --timeout 12h
+```
+
+- `disk` waits on the space left on the disk holding a path, the current folder unless given. It
+  takes `--available-below` or `--available-above`, as a share of the disk such as `10%` or a size
+  such as `20GiB`, and holds for `--for`, 10 s unless set.
+- To stop a long job before it fills its disk, wait for `--available-below` with `--while-pid` on
+  the job, and stop it in the command after `--`.
 
 ## Another Machine
 

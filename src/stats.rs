@@ -1,5 +1,5 @@
 //! The counters the CPU and memory waits compare against: CPU time per logical CPU, the cores
-//! those CPUs belong to, and memory.
+//! those CPUs belong to, and memory. Also the space on a disk, for the disk wait.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -39,6 +39,13 @@ impl Memory {
     pub fn used(&self) -> u64 {
         self.total.saturating_sub(self.available)
     }
+}
+
+/// A disk's size and the space a program without special rights can still write, in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Space {
+    pub total: u64,
+    pub available: u64,
 }
 
 /// One reading of every counter.
