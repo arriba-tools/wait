@@ -2,6 +2,8 @@
 
 use anyhow::{Result, bail};
 use std::mem::{size_of, zeroed};
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use windows_sys::Wdk::System::SystemInformation::{
@@ -14,6 +16,7 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
     STATUS_INFO_LENGTH_MISMATCH, STILL_ACTIVE, UNICODE_STRING, WAIT_FAILED, WAIT_OBJECT_0,
 };
+use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -28,7 +31,7 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::System::WindowsProgramming::SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION;
 
 use super::ProcInfo;
-use crate::stats::{Core, Counters, CpuTime, Kind, Memory, group_cores};
+use crate::stats::{Core, Counters, CpuTime, Kind, Memory, Space, group_cores};
 
 pub fn counters() -> Result<Counters> {
     let cpus = cpu_times()?;
@@ -216,6 +219,41 @@ fn cmdline(pid: u32) -> Option<String> {
     }
     let chars = unsafe { std::slice::from_raw_parts(text.Buffer, text.Length as usize / 2) };
     Some(String::from_utf16_lossy(chars))
+}
+
+/// The space on the disk holding `path`. The call takes a folder, so a file is measured by the
+/// folder holding it, after following links.
+pub fn disk(path: &str) -> Result<Space> {
+    let mut folder = PathBuf::from(path);
+    if folder.is_file() {
+        let file = std::fs::canonicalize(&folder).unwrap_or(folder);
+        folder = file
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    }
+    // A share such as \\server\share needs the trailing backslash, and other folders take one.
+    let mut wide: Vec<u16> = folder.as_os_str().encode_wide().collect();
+    if !matches!(wide.last(), Some(&c) if c == u16::from(b'\\') || c == u16::from(b'/')) {
+        wide.push(u16::from(b'\\'));
+    }
+    wide.push(0);
+    let (mut available, mut total) = (0u64, 0u64);
+    let read = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut available,
+            &mut total,
+            std::ptr::null_mut(),
+        )
+    };
+    if read == 0 {
+        bail!(
+            "Failed to read the space on {path}: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    Ok(Space { total, available })
 }
 
 pub fn alive(pid: u32) -> bool {

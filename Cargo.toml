@@ -2,7 +2,7 @@
 name = "wait-arriba"
 version = "0.1.2"
 edition = "2024"
-description = "Wait for processes, idle cores, CPU and memory thresholds, files, and log lines, here or on another machine"
+description = "Wait for processes, idle cores, CPU, memory, and disk space thresholds, files, and log lines, here or on another machine"
 license = "MIT"
 repository = "https://github.com/arriba-tools/wait"
 
@@ -27,6 +27,7 @@ windows-sys = { version = "0.61", features = [
     "Wdk_System_SystemInformation",
     "Wdk_System_Threading",
     "Win32_Foundation",
+    "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",

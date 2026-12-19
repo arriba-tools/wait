@@ -6,7 +6,7 @@ use crate::units::{self, Amount};
 #[derive(Parser)]
 #[command(
     name = "wait-arriba",
-    about = "Wait for log lines, files, processes, idle cores, and CPU and memory thresholds, here or on another machine",
+    about = "Wait for log lines, files, processes, idle cores, and CPU, memory, and disk space thresholds, here or on another machine",
     version,
     after_help = EXIT_STATUS
 )]
@@ -55,6 +55,8 @@ pub enum Command {
     Cpu(CpuArgs),
     /// Wait for memory use to cross a threshold and stay there
     Mem(MemArgs),
+    /// Wait for the available space on a disk to cross a threshold and stay there
+    Disk(DiskArgs),
     /// Print the CPU and memory numbers the waits compare against
     Print(PrintArgs),
     /// Replace wait-arriba with its latest release, then export the installed skills again
@@ -278,6 +280,29 @@ pub struct MemArgs {
     pub available_above: Option<Amount>,
 
     /// How long memory must stay there
+    #[arg(long = "for", value_name = "DURATION", default_value = "10s", value_parser = units::duration)]
+    pub hold: Duration,
+
+    #[command(flatten)]
+    pub common: Common,
+}
+
+#[derive(Args)]
+#[command(group(ArgGroup::new("limit").required(true).args(["available_below", "available_above"])))]
+pub struct DiskArgs {
+    /// A path on the disk, such as its mount point or a folder on it
+    #[arg(default_value = ".")]
+    pub path: String,
+
+    /// Wait for available space below this share of the disk or this size, as in 10% or 20GiB
+    #[arg(long, value_name = "AMOUNT", value_parser = units::amount)]
+    pub available_below: Option<Amount>,
+
+    /// Wait for available space above this
+    #[arg(long, value_name = "AMOUNT", value_parser = units::amount)]
+    pub available_above: Option<Amount>,
+
+    /// How long the space must stay there
     #[arg(long = "for", value_name = "DURATION", default_value = "10s", value_parser = units::duration)]
     pub hold: Duration,
 

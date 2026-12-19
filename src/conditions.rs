@@ -682,11 +682,101 @@ impl Condition for Mem {
     }
 }
 
+/// Available space on the disk holding a path, below or above a share of the disk or a size.
+pub struct Disk {
+    pub path: String,
+    pub above: bool,
+    pub limit: Amount,
+    pub need: Duration,
+    held: Held,
+}
+
+impl Disk {
+    pub fn new(path: String, above: bool, limit: Amount, need: Duration) -> Disk {
+        Disk {
+            path,
+            above,
+            limit,
+            need,
+            held: Held::default(),
+        }
+    }
+
+    fn side(&self) -> &'static str {
+        match self.above {
+            true => "above",
+            false => "below",
+        }
+    }
+}
+
+impl Condition for Disk {
+    fn describe(&self) -> String {
+        format!(
+            "available space on {} {} {}{}",
+            self.path,
+            self.side(),
+            self.limit,
+            for_text(self.need)
+        )
+    }
+
+    fn probes(&self) -> Probes {
+        Probes {
+            disks: vec![self.path.clone()],
+            ..Probes::default()
+        }
+    }
+
+    fn step(&mut self, _: Option<&Snapshot>, now: &Snapshot, span: Span) -> Result<Step> {
+        // A wait-arriba from before the disk wait leaves the reading out.
+        let Some(space) = now.disk_of(&self.path) else {
+            bail!(
+                "The check returned no space for {}, so the wait-arriba answering it may be older than this one",
+                self.path
+            );
+        };
+        if space.total == 0 {
+            bail!(
+                "{} is on a filesystem that reports no size, such as /proc",
+                self.path
+            );
+        }
+        let value = self.limit.measure(space.available, space.total);
+        let held = match self.above {
+            true => value > self.limit.limit(),
+            false => value < self.limit.limit(),
+        };
+        let reading = format!(
+            "available space on {} at {} ({})",
+            self.path,
+            bytes_text(space.available),
+            pct(share(space.available, space.total))
+        );
+        if !self.held.note_at(held, span, self.need) {
+            return Ok(Step::Waiting(reading));
+        }
+        let mut summary = format!(
+            "{}, {} {}{}",
+            reading,
+            self.side(),
+            self.limit,
+            for_text(self.need)
+        );
+        summary[..1].make_ascii_uppercase();
+        Ok(Step::Met(Outcome {
+            summary,
+            detail: json!({ "disk": { "path": self.path, "space": space } }),
+            ..Outcome::default()
+        }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::probe::{LogRead, Proc};
-    use crate::stats::{CpuTime, Memory};
+    use crate::stats::{CpuTime, Memory, Space};
     use crate::wait::testing::{Script, drive};
     use crate::wait::{Ended, Guards};
 
@@ -835,6 +925,87 @@ mod tests {
             None,
         );
         assert!(matches!(ended, Ended::TimedOut(s) if s == "available memory at 4.0 GiB (25.0%)"));
+    }
+
+    #[test]
+    fn disk_space_compares_a_share_or_an_amount_and_holds() {
+        let free = |gib: u64| {
+            Some(Snapshot {
+                disks: vec![(
+                    "/data".into(),
+                    Space {
+                        total: 100 << 30,
+                        available: gib << 30,
+                    },
+                )],
+                ..Snapshot::default()
+            })
+        };
+        let mut low = Disk::new(
+            "/data".into(),
+            false,
+            Amount::Bytes(10 << 30),
+            Duration::from_secs(2),
+        );
+        let mut script = Script::new([free(40), free(9), free(12), free(8), free(5), free(4)]);
+        let (ended, waited) = drive(&mut low, &Guards::default(), &mut script, None, None);
+        // The dip to 9 GiB at 1 s ends at 2 s, so the count starts again at 3 s.
+        assert_eq!(
+            met(ended).summary,
+            "Available space on /data at 4.0 GiB (4.0%), below 10.0 GiB for 2s"
+        );
+        assert_eq!(waited, Duration::from_secs(5));
+        assert_eq!(script.asked[0].disks, ["/data"]);
+
+        let mut script = Script::new([free(40)]);
+        let mut share = Disk::new("/data".into(), true, Amount::Percent(30.0), Duration::ZERO);
+        let (ended, _) = drive(&mut share, &Guards::default(), &mut script, None, None);
+        assert_eq!(
+            met(ended).summary,
+            "Available space on /data at 40.0 GiB (40.0%), above 30%"
+        );
+
+        // An answer without the reading, as from an older wait-arriba, is an error.
+        let mut script = Script::new([Some(Snapshot::default())]);
+        let clock = crate::wait::testing::FakeClock::default();
+        let limits = crate::wait::Limits {
+            interval: Duration::from_secs(1),
+            timeout: None,
+            misses: Some(3),
+        };
+        let err = crate::wait::run(
+            &mut share,
+            &Guards::default(),
+            &mut script,
+            &clock,
+            &limits,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("may be older"), "{err}");
+
+        // A filesystem with no size, such as /proc, has no share free to compare.
+        let empty = Some(Snapshot {
+            disks: vec![(
+                "/proc".into(),
+                Space {
+                    total: 0,
+                    available: 0,
+                },
+            )],
+            ..Snapshot::default()
+        });
+        let mut proc = Disk::new("/proc".into(), false, Amount::Percent(10.0), Duration::ZERO);
+        let err = crate::wait::run(
+            &mut proc,
+            &Guards::default(),
+            &mut Script::new([empty]),
+            &clock,
+            &limits,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("reports no size"), "{err}");
     }
 
     #[test]

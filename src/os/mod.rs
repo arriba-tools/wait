@@ -5,6 +5,7 @@
 //! - `counters()`, a reading of every CPU's time, the cores, and memory
 //! - `processes(full)`, every process with its parent and name, and its command line when `full`
 //! - `alive(pid)`, whether a process is still running
+//! - `disk(path)`, the size of the disk holding a path and the space left on it
 //! - `PidWatch`, which sleeps until a watched process exits
 
 pub mod parse;

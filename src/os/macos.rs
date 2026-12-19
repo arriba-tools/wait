@@ -1,13 +1,13 @@
 //! Counters and processes on macOS, from Mach host statistics, sysctl, and libproc.
 
-use anyhow::{Result, bail};
-use std::ffi::CStr;
+use anyhow::{Context, Result, bail};
+use std::ffi::{CStr, CString};
 use std::mem::{size_of, zeroed};
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use super::ProcInfo;
-use crate::stats::{Core, Counters, CpuTime, Kind, Memory};
+use crate::stats::{Core, Counters, CpuTime, Kind, Memory, Space};
 
 unsafe extern "C" {
     fn mach_host_self() -> libc::mach_port_t;
@@ -239,6 +239,22 @@ fn cmdline(pid: u32) -> Option<String> {
         return None;
     }
     super::parse::procargs2(&buf[..size])
+}
+
+/// The space on the disk holding `path`, from statfs, whose block counts are 64 bits wide where
+/// statvfs's are 32.
+pub fn disk(path: &str) -> Result<Space> {
+    let c_path = CString::new(path).with_context(|| format!("{path} holds a NUL byte"))?;
+    let mut stat: libc::statfs = unsafe { zeroed() };
+    if unsafe { libc::statfs(c_path.as_ptr(), &mut stat) } != 0 {
+        return Err(std::io::Error::last_os_error())
+            .with_context(|| format!("Failed to read the space on {path}"));
+    }
+    let block = u64::from(stat.f_bsize);
+    Ok(Space {
+        total: stat.f_blocks * block,
+        available: stat.f_bavail * block,
+    })
 }
 
 pub fn alive(pid: u32) -> bool {
