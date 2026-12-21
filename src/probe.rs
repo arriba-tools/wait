@@ -186,9 +186,8 @@ pub fn take(probes: &Probes) -> Result<Snapshot> {
     if !probes.procs.is_empty() {
         let full = probes.procs.iter().any(|q| q.full);
         let list = os::processes(full)?;
-        let skip = lineage(&list);
         for query in &probes.procs {
-            procs.push((query.clone(), matching(query, &list, &skip)?));
+            procs.push((query.clone(), matching(query, &list, std::process::id())?));
         }
     }
     let mut units = Vec::new();
@@ -218,29 +217,74 @@ pub fn take(probes: &Probes) -> Result<Snapshot> {
     })
 }
 
-/// This process and its ancestors, whose command lines hold the pattern being waited on.
-fn lineage(list: &[os::ProcInfo]) -> HashSet<u32> {
+/// A process and its ancestors.
+fn lineage(list: &[os::ProcInfo], mut pid: u32) -> HashSet<u32> {
     let mut found = HashSet::new();
-    let mut pid = std::process::id();
     while pid != 0 && found.insert(pid) {
         pid = list.iter().find(|p| p.pid == pid).map_or(0, |p| p.ppid);
     }
     found
 }
 
-fn matching(query: &ProcQuery, list: &[os::ProcInfo], skip: &HashSet<u32>) -> Result<Vec<Proc>> {
+fn text_of(proc: &os::ProcInfo, full: bool) -> &str {
+    match full {
+        true => proc.cmdline.as_deref().unwrap_or(&proc.name),
+        false => &proc.name,
+    }
+}
+
+fn is_waiter(proc: &os::ProcInfo) -> bool {
+    proc.name == "wait-arriba" || proc.name.eq_ignore_ascii_case("wait-arriba.exe")
+}
+
+/// The processes that match only because of a wait: `me` and its ancestors, every other
+/// wait-arriba, and the shells whose command lines hold the wait.
+fn waiting(list: &[os::ProcInfo], pattern: &Regex, full: bool, me: u32) -> HashSet<u32> {
+    let mut skip = lineage(list, me);
+    skip.extend(list.iter().filter(|p| is_waiter(p)).map(|p| p.pid));
+    if !full {
+        return skip;
+    }
+    // A script that calls wait-arriba does not name it on its command line, so it still matches.
+    let shells: Vec<&os::ProcInfo> = list
+        .iter()
+        .filter(|p| {
+            p.cmdline
+                .as_deref()
+                .is_some_and(|c| c.contains("wait-arriba"))
+        })
+        .collect();
+    for waiter in list.iter().filter(|p| is_waiter(p)) {
+        if pattern.is_match(text_of(waiter, full)) {
+            let above = lineage(list, waiter.pid);
+            skip.extend(shells.iter().map(|p| p.pid).filter(|p| above.contains(p)));
+        }
+    }
+    // A subshell, such as a loop reading the wait's output, keeps its parent's command line.
+    loop {
+        let forks: Vec<u32> = shells
+            .iter()
+            .filter(|p| !skip.contains(&p.pid) && skip.contains(&p.ppid))
+            .filter(|p| {
+                list.iter()
+                    .any(|parent| parent.pid == p.ppid && parent.cmdline == p.cmdline)
+            })
+            .map(|p| p.pid)
+            .collect();
+        if forks.is_empty() {
+            return skip;
+        }
+        skip.extend(forks);
+    }
+}
+
+fn matching(query: &ProcQuery, list: &[os::ProcInfo], me: u32) -> Result<Vec<Proc>> {
     let pattern = Regex::new(&query.pattern)
         .with_context(|| format!("{} is not a regular expression", query.pattern))?;
+    let skip = waiting(list, &pattern, query.full, me);
     Ok(list
         .iter()
-        .filter(|p| !skip.contains(&p.pid))
-        .filter(|p| {
-            let text = match query.full {
-                true => p.cmdline.as_deref().unwrap_or(&p.name),
-                false => &p.name,
-            };
-            pattern.is_match(text)
-        })
+        .filter(|p| !skip.contains(&p.pid) && pattern.is_match(text_of(p, query.full)))
         .map(|p| Proc {
             pid: p.pid,
             name: p.name.clone(),
@@ -450,15 +494,54 @@ mod tests {
         let me = std::process::id();
         let list = os::processes(true).unwrap();
         assert!(list.iter().any(|p| p.pid == me));
-        let skip = lineage(&list);
-        assert!(skip.contains(&me));
         let anything = ProcQuery {
             pattern: ".".into(),
             full: true,
         };
-        let found = matching(&anything, &list, &skip).unwrap();
+        let found = matching(&anything, &list, me).unwrap();
         assert!(found.iter().all(|p| p.pid != me));
         assert!(!found.is_empty());
+    }
+
+    #[test]
+    fn a_wait_never_matches_a_process_that_only_waits() {
+        let proc = |pid, ppid, name: &str, cmdline: &str| os::ProcInfo {
+            pid,
+            ppid,
+            name: name.into(),
+            cmdline: Some(cmdline.into()),
+        };
+        let shell = "zsh -c wait-arriba proc --full bench.py | while read l; do :; done";
+        let wait = "wait-arriba proc --full bench.py";
+        let list = [
+            proc(1, 0, "init", "init"),
+            // This wait, its shell, and the shell's forked reader.
+            proc(10, 1, "zsh", shell),
+            proc(11, 10, "wait-arriba", wait),
+            proc(12, 10, "zsh", shell),
+            // Another session's wait for the same thing.
+            proc(20, 1, "zsh", shell),
+            proc(21, 20, "wait-arriba", wait),
+            proc(22, 20, "zsh", shell),
+            // A script that matches and waits for something else inside.
+            proc(30, 1, "bash", "bash run_bench.py.sh"),
+            proc(31, 30, "wait-arriba", "wait-arriba idle"),
+            // A shell that waits for something else before it runs a match.
+            proc(40, 1, "sh", "sh -c wait-arriba idle; python bench.py"),
+            proc(41, 40, "wait-arriba", "wait-arriba idle"),
+            proc(50, 1, "python", "python bench.py"),
+        ];
+        let pids = |pattern: &str, full| -> Vec<u32> {
+            let query = ProcQuery {
+                pattern: pattern.into(),
+                full,
+            };
+            let found = matching(&query, &list, 11).unwrap();
+            found.iter().map(|p| p.pid).collect()
+        };
+        assert_eq!(pids(r"bench\.py", true), [30, 40, 50]);
+        assert!(pids("wait-arriba", false).is_empty());
+        assert_eq!(pids("python", false), [50]);
     }
 
     #[test]
