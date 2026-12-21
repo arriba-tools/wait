@@ -38,6 +38,23 @@ fn sleeper(dir: &Path, seconds: u32) -> Child {
         .unwrap()
 }
 
+/// A process other than wait-arriba that runs `seconds` with `token` on its command line.
+fn worker(token: &str, seconds: u32) -> Child {
+    let mut command = match cfg!(windows) {
+        true => Command::new("powershell"),
+        false => Command::new("sh"),
+    };
+    match cfg!(windows) {
+        true => command.args([
+            "-NoProfile",
+            "-Command",
+            &format!("Start-Sleep {seconds} # {token}"),
+        ]),
+        false => command.args(["-c", &format!("sleep {seconds}; : {token}")]),
+    };
+    command.spawn().unwrap()
+}
+
 fn path(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
@@ -164,8 +181,8 @@ fn a_log_wait_prints_the_lines_that_matched() {
 #[test]
 fn a_process_wait_matches_whole_command_lines_with_full() {
     let dir = tempfile::tempdir().unwrap();
-    let mut child = sleeper(dir.path(), 3);
     let token = path(&dir.path().join("never"));
+    let mut child = worker(&token, 3);
     let output = wait_arriba(&[
         "proc",
         "--full",
@@ -181,6 +198,46 @@ fn a_process_wait_matches_whole_command_lines_with_full() {
     child.wait().unwrap();
     let output = wait_arriba(&["proc", "--full", &regex_escape(&token), "--timeout", "10s"]);
     assert_eq!(code(&output), 0, "{output:?}");
+}
+
+#[test]
+fn two_waits_for_the_same_process_both_end_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let token = path(&dir.path().join("never"));
+    let mut child = worker(&token, 3);
+    let pattern = regex_escape(&token);
+    let args = ["proc", "--full", &pattern, "--timeout", "10s"];
+    let other = Command::new(BIN)
+        .args(args)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = wait_arriba(&args);
+    assert_eq!(code(&output), 0, "{output:?}");
+    let other = other.wait_with_output().unwrap();
+    assert_eq!(code(&other), 0, "{other:?}");
+    child.wait().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_wait_does_not_match_the_loop_reading_its_output() {
+    let script = format!(
+        "'{BIN}' proc --full forked-reader-token --timeout 5s | while read -r l; do echo \"$l\"; done"
+    );
+    let output = Command::new("sh").args(["-c", &script]).output().unwrap();
+    assert!(
+        stdout(&output).starts_with("No process matches"),
+        "{output:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_wait_for_its_own_id_is_refused() {
+    let script = format!("exec '{BIN}' pid $$ --timeout 5s");
+    let output = Command::new("sh").args(["-c", &script]).output().unwrap();
+    assert_eq!(code(&output), 2, "{output:?}");
 }
 
 fn regex_escape(text: &str) -> String {

@@ -87,13 +87,25 @@ fn run(cli: Cli) -> Result<ExitCode> {
             a.common,
         ),
         Command::File(a) => (Box::new(cond::File::new(a.path, a.gone, a.hold)), a.common),
-        Command::Pid(a) => (
-            Box::new(cond::Pids {
-                pids: a.pids,
-                any: a.any,
-            }),
-            a.common,
-        ),
+        Command::Pid(a) => {
+            let me = std::process::id();
+            // A shell may exec its last command, so its $$ can be wait-arriba's own ID.
+            if a.common.on.is_none() && a.pids.contains(&me) {
+                Cli::command()
+                    .error(
+                        ErrorKind::ValueValidation,
+                        format!("{me} is wait-arriba itself, which cannot wait for its own exit"),
+                    )
+                    .exit();
+            }
+            (
+                Box::new(cond::Pids {
+                    pids: a.pids,
+                    any: a.any,
+                }),
+                a.common,
+            )
+        }
         Command::Proc(a) => {
             let query = ProcQuery {
                 pattern: a.pattern,

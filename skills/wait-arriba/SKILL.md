@@ -64,7 +64,8 @@ wait-arriba unit bench-run.service --timeout 24h
 - `pid` waits for every process to exit, or the first with `--any`. The kernel reports each
   exit, so the wait ends at once.
 - `proc` matches process names, or whole command lines with `--full` as `pgrep -f` does. It never
-  matches itself or the shells that started it. `--for` makes the state hold that long, so a
+  matches a wait-arriba process or the shells running the wait, so several waits can share a
+  pattern. Wait for another wait-arriba with `pid`. `--for` makes the state hold that long, so a
   queue that starts its next job at once does not end the wait.
 - `unit` waits for a systemd unit to stop and prints its result, such as
   `failed (exit-code, status 1)`. It reads the user's units, or the system's with `--system`. A
