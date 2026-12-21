@@ -24,7 +24,7 @@ use cli::{Cli, Command, Common};
 use conditions as cond;
 use probe::{ProcQuery, UnitQuery};
 use units::{cpus_mask, cpus_text, duration_text};
-use wait::{Condition, Ended, Guards, Limits, Local, Source, SystemClock};
+use wait::{Condition, Ended, Guards, Limits, Local, Misses, Source, SystemClock};
 
 /// What a command line asks for.
 enum Asked {
@@ -199,7 +199,10 @@ fn waiting(mut condition: Box<dyn Condition>, common: Common, json: bool) -> Res
             None => Duration::from_secs(1),
         }),
         timeout: common.timeout,
-        misses: common.on.as_ref().map(|_| common.misses.max(1)),
+        misses: common.on.as_ref().map(|_| match common.misses {
+            Some(count) => Misses::Count(count.max(1)),
+            None => Misses::For(common.unanswered_for),
+        }),
     };
 
     let mut what = condition.describe();
@@ -253,9 +256,12 @@ fn finish(ended: Ended, common: &Common, waited: Duration, json: bool) -> Result
             "unreachable",
             4,
             format!(
-                "No answer from {} in {} checks in a row, {after}: {error}",
+                "No answer from {} {}, {after}: {error}",
                 common.on.as_deref().unwrap_or("the machine"),
-                common.misses
+                match common.misses {
+                    Some(count) => format!("in {count} checks in a row"),
+                    None => format!("for {}", duration_text(common.unanswered_for)),
+                }
             ),
             None,
         ),

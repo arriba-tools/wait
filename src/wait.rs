@@ -3,14 +3,17 @@
 
 use anyhow::Result;
 use serde_json::Value;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::os;
 use crate::probe::{self, Probes, ProcQuery, Snapshot, UnitQuery};
+use crate::units::duration_text;
 
 /// Elapsed time since the wait began, and pauses.
 pub trait Clock {
     fn now(&self) -> Duration;
+    /// The time of day, which keeps going while the machine sleeps.
+    fn wall(&self) -> Duration;
     fn sleep(&self, d: Duration);
 }
 
@@ -27,10 +30,28 @@ impl Clock for SystemClock {
         self.0.elapsed()
     }
 
+    fn wall(&self) -> Duration {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+    }
+
     fn sleep(&self, d: Duration) {
         std::thread::sleep(d);
     }
 }
+
+/// A check that failed because its program is missing, which trying again does not fix.
+#[derive(Debug)]
+pub struct NotFound(pub String);
+
+impl std::fmt::Display for NotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotFound {}
 
 /// Where checks are answered: this machine or another one.
 pub trait Source {
@@ -164,12 +185,25 @@ impl Guards {
     }
 }
 
+/// How long another machine may go without answering before the wait ends.
+#[derive(Clone, Copy, Debug)]
+pub enum Misses {
+    /// This many failed checks in a row.
+    Count(u32),
+    /// Failed checks in a row over this long, not counting time this machine was asleep.
+    For(Duration),
+}
+
+/// How far past the interval two checks may start before this machine must have slept. A check
+/// takes at most a minute.
+const SLEPT: Duration = Duration::from_secs(120);
+
 pub struct Limits {
     pub interval: Duration,
     pub timeout: Option<Duration>,
-    /// How many failed checks in a row end the wait, for another machine. Without it, the first
-    /// failure is an error.
-    pub misses: Option<u32>,
+    /// The failed checks that end the wait, for another machine. Without it, the first failure is
+    /// an error.
+    pub misses: Option<Misses>,
 }
 
 #[derive(Debug)]
@@ -194,13 +228,21 @@ pub fn run(
 ) -> Result<Ended> {
     let mut before: Option<(Snapshot, Duration)> = None;
     let mut misses = 0;
+    let mut missing_since = None;
+    let mut last_wall = clock.wall();
     let mut status = String::from("starting");
     loop {
+        let wall = clock.wall();
+        if wall.saturating_sub(last_wall) > limits.interval + SLEPT {
+            missing_since = None;
+        }
+        last_wall = wall;
         let mut probes = condition.probes();
         guards.add_to(&mut probes);
         match source.take(&probes) {
             Ok(snapshot) => {
                 misses = 0;
+                missing_since = None;
                 let now = clock.now();
                 let span = Span {
                     from: before.as_ref().map_or(now, |(_, at)| *at),
@@ -218,16 +260,27 @@ pub fn run(
                 show(&status);
                 before = Some((snapshot, now));
             }
-            Err(e) => match limits.misses {
-                Some(max) => {
-                    misses += 1;
-                    if misses >= max {
-                        return Ok(Ended::Unreachable(format!("{e:#}")));
-                    }
-                    show(&format!("no answer, {misses} of {max}: {e:#}"));
+            // Once a check was answered, a missing program may be one that is being upgraded.
+            Err(e) if before.is_none() && e.is::<NotFound>() => return Err(e),
+            Err(e) => {
+                let Some(max) = limits.misses else {
+                    return Err(e);
+                };
+                misses += 1;
+                let now = clock.now();
+                let silent = now.saturating_sub(*missing_since.get_or_insert(now));
+                let (over, so_far) = match max {
+                    Misses::Count(n) => (misses >= n, format!("{misses} of {n}")),
+                    Misses::For(d) => (
+                        silent >= d,
+                        format!("{} of {}", duration_text(silent), duration_text(d)),
+                    ),
+                };
+                if over {
+                    return Ok(Ended::Unreachable(format!("{e:#}")));
                 }
-                None => return Err(e),
-            },
+                show(&format!("no answer, {so_far}: {e:#}"));
+            }
         }
         let waited = clock.now();
         let pause = match limits.timeout {
@@ -247,16 +300,28 @@ pub mod testing {
     use std::cell::Cell;
     use std::collections::VecDeque;
 
+    /// A clock that can sleep as a laptop does: `asleep` passes on the wall once `now` reaches `at`.
     #[derive(Default)]
-    pub struct FakeClock(Cell<Duration>);
+    pub struct FakeClock {
+        pub now: Cell<Duration>,
+        pub at: Duration,
+        pub asleep: Duration,
+    }
 
     impl Clock for FakeClock {
         fn now(&self) -> Duration {
-            self.0.get()
+            self.now.get()
+        }
+
+        fn wall(&self) -> Duration {
+            match self.now.get() >= self.at {
+                true => self.now.get() + self.asleep,
+                false => self.now.get(),
+            }
         }
 
         fn sleep(&self, d: Duration) {
-            self.0.set(self.0.get() + d);
+            self.now.set(self.now.get() + d);
         }
     }
 
@@ -265,6 +330,8 @@ pub mod testing {
     pub struct Script {
         pub answers: VecDeque<Option<Snapshot>>,
         pub asked: Vec<Probes>,
+        /// Whether a failure is a missing program.
+        pub missing: bool,
     }
 
     impl Script {
@@ -272,6 +339,7 @@ pub mod testing {
             Script {
                 answers: answers.into_iter().collect(),
                 asked: Vec::new(),
+                missing: false,
             }
         }
     }
@@ -283,7 +351,10 @@ pub mod testing {
                 1 => self.answers[0].clone(),
                 _ => self.answers.pop_front().flatten(),
             };
-            answer.ok_or_else(|| anyhow::anyhow!("no route to host"))
+            answer.ok_or_else(|| match self.missing {
+                true => NotFound("not installed".into()).into(),
+                false => anyhow::anyhow!("no route to host"),
+            })
         }
     }
 
@@ -299,7 +370,7 @@ pub mod testing {
         let limits = Limits {
             interval: Duration::from_secs(1),
             timeout: timeout.map(Duration::from_secs),
-            misses,
+            misses: misses.map(Misses::Count),
         };
         let ended = run(condition, guards, script, &clock, &limits, &mut |_| {}).unwrap();
         (ended, clock.now())
@@ -371,6 +442,60 @@ mod tests {
         let (ended, waited) = drive(&mut never(), &Guards::default(), &mut script, None, Some(3));
         assert!(matches!(ended, Ended::Unreachable(e) if e == "no route to host"));
         assert_eq!(waited, Duration::from_secs(6));
+    }
+
+    fn silence(clock: &FakeClock, script: &mut Script) -> Result<Ended> {
+        let limits = Limits {
+            interval: Duration::from_secs(10),
+            timeout: None,
+            misses: Some(Misses::For(Duration::from_secs(60))),
+        };
+        run(
+            &mut never(),
+            &Guards::default(),
+            script,
+            clock,
+            &limits,
+            &mut |_| {},
+        )
+    }
+
+    #[test]
+    fn silence_ends_the_wait_once_it_lasts() {
+        let ok = Some(Snapshot::default());
+        let clock = FakeClock::default();
+        let ended = silence(&clock, &mut Script::new([None, None, ok, None]));
+        assert!(matches!(ended, Ok(Ended::Unreachable(_))));
+        // The count starts over at the first miss after the answer, at 30 s.
+        assert_eq!(clock.now(), Duration::from_secs(90));
+    }
+
+    #[test]
+    fn silence_starts_over_after_this_machine_sleeps() {
+        let clock = FakeClock {
+            at: Duration::from_secs(50),
+            asleep: Duration::from_secs(6 * 3600),
+            ..FakeClock::default()
+        };
+        let ended = silence(&clock, &mut Script::new([None]));
+        assert!(matches!(ended, Ok(Ended::Unreachable(_))));
+        assert_eq!(clock.now(), Duration::from_secs(110));
+    }
+
+    #[test]
+    fn a_missing_program_ends_the_wait_at_once_unless_it_answered_before() {
+        let clock = FakeClock::default();
+        let mut script = Script::new([None]);
+        script.missing = true;
+        assert!(silence(&clock, &mut script).is_err());
+        assert_eq!(clock.now(), Duration::ZERO);
+
+        let mut script = Script::new([Some(Snapshot::default()), None]);
+        script.missing = true;
+        assert!(matches!(
+            silence(&clock, &mut script),
+            Ok(Ended::Unreachable(_))
+        ));
     }
 
     #[test]

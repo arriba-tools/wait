@@ -116,7 +116,7 @@ wait-arriba disk ~/Downloads --available-above 50GiB --timeout 12h
 wait-arriba print --on build-box
 wait-arriba idle --on build-box --for 1m --timeout 6h
 wait-arriba log /srv/runs/a.log -p done --on build-box --timeout 12h
-wait-arriba unit bench.service --on build-box --misses 12 --timeout 24h
+wait-arriba unit bench.service --on build-box --unanswered-for 1h --timeout 24h
 ```
 
 - `--on` runs `wait-arriba print --raw` on the machine at each check, through
@@ -124,8 +124,11 @@ wait-arriba unit bench.service --on build-box --misses 12 --timeout 24h
   waiting stays here, and no single remote call runs longer than a minute.
 - `WAIT_ARRIBA_REMOTE` replaces that command, with `{host}` where the machine's name goes, as in
   `ssh -p 2222 {host} .cargo/bin/wait-arriba`.
-- Checks go every 10 s unless `--interval` says otherwise. After `--misses` checks in a row get
-  no answer, 6 unless set, the wait exits 4.
+- Checks go every 10 s unless `--interval` says otherwise. Once the machine has not answered for
+  `--unanswered-for`, 10 minutes unless set, the wait exits 4. Time this machine was asleep does
+  not count.
+- When wait-arriba is not found on the machine, the wait exits 1 at the first check. Its folder may
+  be missing from the PATH that ssh gives commands, so name its full path in `WAIT_ARRIBA_REMOTE`.
 
 ## Upgrade
 

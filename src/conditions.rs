@@ -971,7 +971,7 @@ mod tests {
         let limits = crate::wait::Limits {
             interval: Duration::from_secs(1),
             timeout: None,
-            misses: Some(3),
+            misses: Some(crate::wait::Misses::Count(3)),
         };
         let err = crate::wait::run(
             &mut share,
