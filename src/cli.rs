@@ -30,7 +30,7 @@ Exit status:
   1  wait-arriba failed
   2  Bad arguments
   3  --timeout passed first
-  4  The --on machine did not answer --misses checks in a row
+  4  The --on machine did not answer for --unanswered-for
   5  What --while-pid, --while-proc, or --while-unit named stopped first
 
 A command after -- runs once the wait ends as asked, and its status becomes wait-arriba's.";
@@ -98,14 +98,25 @@ pub struct Common {
     #[arg(long, value_name = "HOST", help_heading = "Another machine")]
     pub on: Option<String>,
 
-    /// Exit 4 once this many checks of the --on machine in a row get no answer
+    /// Exit 4 once the --on machine has not answered for this long, not counting time this machine
+    /// was asleep
+    #[arg(
+        long,
+        value_name = "DURATION",
+        value_parser = units::duration,
+        default_value = "10m",
+        help_heading = "Another machine"
+    )]
+    pub unanswered_for: Duration,
+
+    /// Exit 4 once this many checks in a row get no answer, rather than after --unanswered-for
     #[arg(
         long,
         value_name = "N",
-        default_value_t = 6,
+        conflicts_with = "unanswered_for",
         help_heading = "Another machine"
     )]
-    pub misses: u32,
+    pub misses: Option<u32>,
 
     /// Run this once the wait ends as asked. cores fills in {cpus} and {mask}
     #[arg(last = true, value_name = "COMMAND")]

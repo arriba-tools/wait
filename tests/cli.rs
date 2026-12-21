@@ -401,4 +401,28 @@ fn another_machine_is_checked_through_the_remote_command() {
         .unwrap();
     assert_eq!(code(&output), 4, "{output:?}");
     assert!(stdout(&output).starts_with("No answer from box in 2 checks in a row"));
+
+    let output = Command::new(BIN)
+        .args(["idle", "--on", "box", "--interval", "100ms"])
+        .args(["--unanswered-for", "300ms"])
+        .env("WAIT_ARRIBA_REMOTE", "false {host}")
+        .output()
+        .unwrap();
+    assert_eq!(code(&output), 4, "{output:?}");
+    assert!(stdout(&output).starts_with("No answer from box for 300ms"));
+
+    // A missing program fails the first check rather than being tried again.
+    for template in [
+        "sh -c 'no-such-wait-arriba # {host}'",
+        "no-such-ssh {host} wait-arriba",
+    ] {
+        let start = Instant::now();
+        let output = Command::new(BIN)
+            .args(["idle", "--on", "box"])
+            .env("WAIT_ARRIBA_REMOTE", template)
+            .output()
+            .unwrap();
+        assert_eq!(code(&output), 1, "{output:?}");
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
 }

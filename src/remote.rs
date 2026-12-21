@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::probe::{self, Probes, Snapshot};
 use crate::units::duration_text;
-use crate::wait::Source;
+use crate::wait::{NotFound, Source};
 
 /// How another machine is reached, with {host} for its name.
 pub const DEFAULT_REMOTE: &str = "ssh -o BatchMode=yes -o ConnectTimeout=10 {host} wait-arriba";
@@ -17,6 +17,7 @@ pub const DEFAULT_REMOTE: &str = "ssh -o BatchMode=yes -o ConnectTimeout=10 {hos
 const CALL_LIMIT: Duration = Duration::from_secs(60);
 
 pub struct Remote {
+    host: String,
     argv: Vec<String>,
 }
 
@@ -33,6 +34,7 @@ impl Remote {
             bail!("WAIT_ARRIBA_REMOTE must name the machine as {{host}}, as in: {DEFAULT_REMOTE}");
         }
         Ok(Remote {
+            host: host.to_string(),
             argv: words
                 .into_iter()
                 .map(|word| word.replace("{host}", host))
@@ -54,6 +56,18 @@ impl Source for Remote {
         let output = run_with_limit(self.command(probes), CALL_LIMIT)?;
         if !output.status.success() {
             let err = String::from_utf8_lossy(&output.stderr);
+            // 127 is a Unix shell's status for this, and Windows shells only say it.
+            if output.status.code() == Some(127) || err.contains("is not recognized") {
+                let line = err.lines().find(|line| !line.trim().is_empty());
+                return Err(NotFound(format!(
+                    "wait-arriba was not found on {}: {}. Install it there, or name its full path \
+                     in WAIT_ARRIBA_REMOTE, as in: {}",
+                    self.host,
+                    line.map_or("status 127", |l| l.trim().trim_end_matches([',', '.'])),
+                    DEFAULT_REMOTE.replace("wait-arriba", ".local/bin/wait-arriba")
+                ))
+                .into());
+            }
             let last = err.lines().rev().find(|line| !line.trim().is_empty());
             bail!(
                 "{} {}",
@@ -84,7 +98,16 @@ fn run_with_limit(mut command: Command, limit: Duration) -> Result<Output> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .with_context(|| format!("Failed to run {}", command.get_program().to_string_lossy()))?;
+        .map_err(|e| {
+            let text = format!(
+                "Failed to run {}: {e}",
+                command.get_program().to_string_lossy()
+            );
+            match e.kind() {
+                std::io::ErrorKind::NotFound => anyhow::Error::new(NotFound(text)),
+                _ => anyhow::Error::msg(text),
+            }
+        })?;
     // The pipes are drained as the command runs, so a full pipe never stalls it.
     let mut stdout = child.stdout.take().context("No stdout")?;
     let mut stderr = child.stderr.take().context("No stderr")?;

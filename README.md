@@ -134,7 +134,8 @@ These apply to every wait.
 | `--full` | Match process patterns against whole command lines |
 | `--system` | Read system units rather than the user's own |
 | `--on <HOST>` | Check another machine |
-| `--misses <N>` | With `--on`, exit 4 after this many checks in a row get no answer, 6 by default |
+| `--unanswered-for <DURATION>` | With `--on`, exit 4 once the machine has not answered for this long, 10 minutes by default. Time this machine was asleep does not count |
+| `--misses <N>` | With `--on`, exit 4 after this many checks in a row get no answer instead |
 | `-- COMMAND...` | Run a command once the wait ends as asked |
 | `--json` | Print the outcome as JSON |
 | `--skill [<REQUEST> <ID>]` | Print a guide for AI agents, or the bundled skills with `list`, `show ID`, or `export ID` |
@@ -148,10 +149,10 @@ and `{mask}` their affinity mask, as `0x44` for `start /affinity` on Windows.
 | Status | Meaning |
 |--------|---------|
 | 0 | The wait ended as asked |
-| 1 | wait-arriba failed, as on a bad pattern |
+| 1 | wait-arriba failed, as on a bad pattern or when it is not installed on the `--on` machine |
 | 2 | Bad arguments |
 | 3 | `--timeout` passed first |
-| 4 | The `--on` machine did not answer `--misses` checks in a row |
+| 4 | The `--on` machine did not answer for `--unanswered-for` |
 | 5 | What `--while-pid`, `--while-proc`, or `--while-unit` named stopped first |
 
 ## Another machine
