@@ -202,11 +202,10 @@ fn a_process_wait_matches_whole_command_lines_with_full() {
 
 #[test]
 fn two_waits_for_the_same_process_both_end_with_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let token = path(&dir.path().join("never"));
+    // Nothing to escape, so each wait's own command line matches the pattern too.
+    let token = format!("two-waits-token-{}", std::process::id());
     let mut child = worker(&token, 3);
-    let pattern = regex_escape(&token);
-    let args = ["proc", "--full", &pattern, "--timeout", "10s"];
+    let args = ["proc", "--full", &token, "--timeout", "10s"];
     let other = Command::new(BIN)
         .args(args)
         .stdout(Stdio::piped())

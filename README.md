@@ -96,8 +96,9 @@ read only once it ends. The lines that matched are printed once the wait ends.
 
 `pid` learns of each exit from the kernel, through a pidfd on Linux, a kqueue on macOS, and a
 process handle on Windows, so it returns at once. `proc` matches the process name, or with `--full`
-the whole command line as `pgrep -f` does. It never matches a wait-arriba process or the shells
-running the wait, so several waits can share a pattern; wait for another wait-arriba by its PID.
+the whole command line as `pgrep -f` does. It never matches its own ancestors or any
+wait-arriba process, so wait for another wait-arriba by its PID. With `--full` it also skips shells
+that match only because they run a wait for the same pattern, so several waits can share one.
 `unit` reads the user's units, or the system's with `--system`, and counts a transient unit that is
 gone as stopped.
 
