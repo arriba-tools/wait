@@ -246,9 +246,11 @@ fn waiting(list: &[os::ProcInfo], pattern: &Regex, full: bool, me: u32) -> HashS
         return skip;
     }
     // A script that calls wait-arriba does not name it on its command line, so it still matches.
-    // The word after the name tells a call from a path such as /src/wait-arriba/bench.py.
-    let call =
-        Regex::new(r#"wait-arriba(\.exe)?['"]?\s+(--json\s+)?[a-z]"#).expect("a valid pattern");
+    // The subcommand after the name tells a call from a path such as /src/wait-arriba/bench.py.
+    let call = Regex::new(
+        r#"wait-arriba(\.exe)?['"]?\s+(--json\s+)?['"]?(log|file|pid|proc|unit|cores|idle|cpu|mem|disk)['"]?\s"#,
+    )
+    .expect("a valid pattern");
     let shells: Vec<&os::ProcInfo> = list
         .iter()
         .filter(|p| p.cmdline.as_deref().is_some_and(|c| call.is_match(c)))
@@ -532,6 +534,11 @@ mod tests {
             // A script under a folder named wait-arriba, waiting for a file it matches.
             proc(60, 1, "python", "python /src/wait-arriba/bench.py"),
             proc(61, 60, "wait-arriba", "wait-arriba file bench.py.done"),
+            proc(62, 1, "python", "python /src/wait-arriba bench.py"),
+            proc(63, 62, "wait-arriba", "wait-arriba file bench.py.done"),
+            // A wait whose subcommand is quoted.
+            proc(70, 1, "sh", "sh -c wait-arriba 'proc' --full bench.py; :"),
+            proc(71, 70, "wait-arriba", wait),
         ];
         let pids = |pattern: &str, full| -> Vec<u32> {
             let query = ProcQuery {
@@ -541,9 +548,9 @@ mod tests {
             let found = matching(&query, &list, 11).unwrap();
             found.iter().map(|p| p.pid).collect()
         };
-        assert_eq!(pids(r"bench\.py", true), [30, 40, 50, 60]);
+        assert_eq!(pids(r"bench\.py", true), [30, 40, 50, 60, 62]);
         assert!(pids("wait-arriba", false).is_empty());
-        assert_eq!(pids("python", false), [50, 60]);
+        assert_eq!(pids("python", false), [50, 60, 62]);
     }
 
     #[test]
