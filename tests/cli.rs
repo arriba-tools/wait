@@ -204,17 +204,35 @@ fn a_process_wait_matches_whole_command_lines_with_full() {
 fn two_waits_for_the_same_process_both_end_with_it() {
     // Nothing to escape, so each wait's own command line matches the pattern too.
     let token = format!("two-waits-token-{}", std::process::id());
-    let mut child = worker(&token, 3);
-    let args = ["proc", "--full", &token, "--timeout", "10s"];
+    let mut child = worker(&token, 4);
+    // A shell that is still starting can go unseen for a moment.
+    let up = [
+        "proc",
+        "--full",
+        "--started",
+        &token,
+        "--for",
+        "300ms",
+        "--timeout",
+        "10s",
+    ];
+    assert_eq!(code(&wait_arriba(&up)), 0);
+    let args = ["proc", "--full", &token, "--timeout", "10s", "--json"];
     let other = Command::new(BIN)
         .args(args)
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
     let output = wait_arriba(&args);
-    assert_eq!(code(&output), 0, "{output:?}");
     let other = other.wait_with_output().unwrap();
-    assert_eq!(code(&other), 0, "{other:?}");
+    for output in [output, other] {
+        assert_eq!(code(&output), 0, "{output:?}");
+        // Shorter would mean the wait never saw the worker.
+        assert!(
+            json(&output)["waited_seconds"].as_f64().unwrap() > 1.0,
+            "{output:?}"
+        );
+    }
     child.wait().unwrap();
 }
 
