@@ -401,12 +401,17 @@ fn a_docker_wait_reads_what_docker_says() {
 
     assert_eq!(code(&run(down, &[])), 1);
 
-    let output = Command::new(BIN)
-        .args(["docker", "db", "--healthy", "--timeout", "10s"])
-        .env("PATH", "/nonexistent")
-        .output()
-        .unwrap();
-    assert_eq!(code(&output), 1, "{output:?}");
+    // A docker that is missing or may not be run.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("docker"), "").unwrap();
+    for folder in ["/nonexistent", &path(dir.path())] {
+        let output = Command::new(BIN)
+            .args(["docker", "db", "--healthy", "--timeout", "10s"])
+            .env("PATH", folder)
+            .output()
+            .unwrap();
+        assert_eq!(code(&output), 1, "{output:?}");
+    }
 }
 
 #[cfg(unix)]

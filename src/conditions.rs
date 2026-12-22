@@ -196,6 +196,8 @@ pub struct Containers {
     want: Want,
     /// Those seen before they ended.
     seen: HashSet<String>,
+    /// Those seen before they were created.
+    absent: HashSet<String>,
 }
 
 impl Containers {
@@ -204,6 +206,7 @@ impl Containers {
             names,
             want,
             seen: HashSet::new(),
+            absent: HashSet::new(),
         }
     }
 }
@@ -261,11 +264,20 @@ impl Condition for Containers {
                 bail!("Container {name} has no health check, so wait for it with --started");
             }
             // One that is gone, or that stopped before a wait for it to start, may still start.
-            let too_late = self.seen.contains(name) || self.want == Want::Healthy && !is_gone;
+            let too_late = match is_gone {
+                true => self.seen.contains(name),
+                false => {
+                    self.want == Want::Healthy
+                        || self.seen.contains(name)
+                        || self.absent.contains(name)
+                }
+            };
             if self.want != Want::Stopped && stopped && too_late {
                 return Ok(Step::Stopped(format!("container {text}")));
             }
-            if !stopped {
+            if is_gone {
+                self.absent.insert(name.clone());
+            } else if !stopped {
                 self.seen.insert(name.clone());
             }
             let done = match self.want {
@@ -1252,7 +1264,7 @@ mod tests {
 
     #[test]
     fn a_container_that_stops_before_it_is_ready_ends_the_wait() {
-        let cases: [(Want, &[&[&str]], &str); 4] = [
+        let cases: [(Want, &[&[&str]], &str); 5] = [
             (
                 Want::Healthy,
                 &[&["running starting"], &["exited 1"]],
@@ -1267,6 +1279,12 @@ mod tests {
                 Want::Healthy,
                 &[&["running starting"], &["gone"]],
                 "container a is gone",
+            ),
+            // It started and stopped between two checks.
+            (
+                Want::Started,
+                &[&["gone"], &["gone"], &["exited 1"]],
+                "container a exited (status 1)",
             ),
             (
                 Want::Started,
