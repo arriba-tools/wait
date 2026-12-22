@@ -34,6 +34,11 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_WindowsProgramming",
 ] }
 
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = "symbols"
+
 [dev-dependencies]
 mockito = "1"
 tempfile = "3"
