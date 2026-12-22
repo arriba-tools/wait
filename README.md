@@ -112,8 +112,9 @@ gone as stopped.
 
 `docker` asks the `docker` command, so it follows the current context and `DOCKER_HOST`. A container
 that failed to start or is gone counts as stopped. `--started` and `--healthy` also wait for Docker
-itself to start and for a container to be created. They exit 5 at once when a container stops first,
-and `--healthy` also when it had already stopped before the wait.
+itself to start and for a container to be created. They exit 5 at once when a container stops first.
+One that had already stopped before the wait also ends `--healthy`, while `--started` waits for it to
+be started again.
 
 ### Busy machines
 

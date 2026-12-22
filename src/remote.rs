@@ -4,11 +4,13 @@
 use anyhow::{Context, Result, bail};
 use std::io::Read;
 use std::process::{Command, Output, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::probe::{self, Probes, Snapshot};
 use crate::units::duration_text;
-use crate::wait::{NotFound, Source};
+use crate::wait::{CannotRun, Source};
 
 /// How another machine is reached, with {host} for its name.
 pub const DEFAULT_REMOTE: &str = "ssh -o BatchMode=yes -o ConnectTimeout=10 {host} wait-arriba";
@@ -59,7 +61,7 @@ impl Source for Remote {
             // 127 is a Unix shell's status for this, and Windows shells only say it.
             if output.status.code() == Some(127) || err.contains("is not recognized") {
                 let line = err.lines().find(|line| !line.trim().is_empty());
-                return Err(NotFound(format!(
+                return Err(CannotRun(format!(
                     "wait-arriba was not found on {}: {}. Install it there, or name its full path \
                      in WAIT_ARRIBA_REMOTE, as in: {}",
                     self.host,
@@ -104,21 +106,15 @@ pub fn run_with_limit(mut command: Command, limit: Duration) -> Result<Output> {
                 command.get_program().to_string_lossy()
             );
             match e.kind() {
-                std::io::ErrorKind::NotFound => anyhow::Error::new(NotFound(text)),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
+                    anyhow::Error::new(CannotRun(text))
+                }
                 _ => anyhow::Error::msg(text),
             }
         })?;
     // The pipes are drained as the command runs, so a full pipe never stalls it.
-    let mut stdout = child.stdout.take().context("No stdout")?;
-    let mut stderr = child.stderr.take().context("No stderr")?;
-    let out = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        stdout.read_to_end(&mut buf).map(|_| buf)
-    });
-    let err = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        stderr.read_to_end(&mut buf).map(|_| buf)
-    });
+    let stdout = Drain::new(child.stdout.take().context("No stdout")?);
+    let stderr = Drain::new(child.stderr.take().context("No stderr")?);
     let start = Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -131,11 +127,49 @@ pub fn run_with_limit(mut command: Command, limit: Duration) -> Result<Output> {
         }
         std::thread::sleep(Duration::from_millis(20));
     };
+    // A process the command left behind can hold the pipes open for good, so what the command itself
+    // wrote gets a second to arrive.
+    let until = Instant::now() + Duration::from_secs(1);
     Ok(Output {
         status,
-        stdout: out.join().ok().and_then(Result::ok).unwrap_or_default(),
-        stderr: err.join().ok().and_then(Result::ok).unwrap_or_default(),
+        stdout: stdout.finish(until),
+        stderr: stderr.finish(until),
     })
+}
+
+/// What a pipe has carried so far, read in a thread of its own.
+struct Drain {
+    read: Arc<Mutex<Vec<u8>>>,
+    /// Disconnects once the pipe closes.
+    closed: Receiver<()>,
+}
+
+impl Drain {
+    fn new(mut pipe: impl Read + Send + 'static) -> Drain {
+        let read = Arc::new(Mutex::new(Vec::new()));
+        let (open, closed) = channel();
+        let shared = Arc::clone(&read);
+        std::thread::spawn(move || {
+            let _open: std::sync::mpsc::Sender<()> = open;
+            let mut chunk = [0; 8192];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => return,
+                    Ok(n) => shared.lock().unwrap().extend_from_slice(&chunk[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => return,
+                }
+            }
+        });
+        Drain { read, closed }
+    }
+
+    /// Everything read by the time the pipe closes, or by `until`.
+    fn finish(self, until: Instant) -> Vec<u8> {
+        let left = until.saturating_duration_since(Instant::now());
+        let _ = self.closed.recv_timeout(left);
+        std::mem::take(&mut *self.read.lock().unwrap())
+    }
 }
 
 /// Split a command into words at spaces, keeping single- or double-quoted text together. None
@@ -206,6 +240,30 @@ mod tests {
         let custom = Remote::with_template("box", "jump --to={host} -- wait-arriba").unwrap();
         assert_eq!(custom.argv, ["jump", "--to=box", "--", "wait-arriba"]);
         assert!(Remote::with_template("box", "ssh somewhere wait-arriba").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_left_holding_the_output_does_not_stall_a_check() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 10 & echo out; echo err >&2"]);
+        let start = Instant::now();
+        let output = run_with_limit(command, Duration::from_secs(5)).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(4));
+        assert_eq!(output.stdout, b"out\n");
+        assert_eq!(output.stderr, b"err\n");
+    }
+
+    #[test]
+    fn a_long_output_is_read_whole() {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--list", "--format", "terse"]);
+        let expected = Command::new(std::env::current_exe().unwrap())
+            .args(["--list", "--format", "terse"])
+            .output()
+            .unwrap();
+        let output = run_with_limit(command, Duration::from_secs(30)).unwrap();
+        assert_eq!(output.stdout, expected.stdout);
     }
 
     #[test]

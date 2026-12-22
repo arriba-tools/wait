@@ -41,17 +41,18 @@ impl Clock for SystemClock {
     }
 }
 
-/// A check that failed because its program is missing, which trying again does not fix.
+/// A check that failed because its program is missing or may not be run, which trying again does not
+/// fix.
 #[derive(Debug)]
-pub struct NotFound(pub String);
+pub struct CannotRun(pub String);
 
-impl std::fmt::Display for NotFound {
+impl std::fmt::Display for CannotRun {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.write_str(&self.0)
     }
 }
 
-impl std::error::Error for NotFound {}
+impl std::error::Error for CannotRun {}
 
 /// Where checks are answered: this machine or another one.
 pub trait Source {
@@ -264,7 +265,7 @@ pub fn run(
                 before = Some((snapshot, now));
             }
             // Once a check was answered, a missing program may be one that is being upgraded.
-            Err(e) if before.is_none() && e.is::<NotFound>() => return Err(e),
+            Err(e) if before.is_none() && e.is::<CannotRun>() => return Err(e),
             Err(e) => {
                 let Some(max) = limits.misses else {
                     return Err(e);
@@ -355,7 +356,7 @@ pub mod testing {
                 _ => self.answers.pop_front().flatten(),
             };
             answer.ok_or_else(|| match self.missing {
-                true => NotFound("not installed".into()).into(),
+                true => CannotRun("not installed".into()).into(),
                 false => anyhow::anyhow!("no route to host"),
             })
         }

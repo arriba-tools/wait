@@ -86,6 +86,8 @@ wait-arriba docker web --started --timeout 5m
   for Docker itself to start and for the container to be created. A container without a health check
   makes `--healthy` exit 1, so use `--started`.
 - When a container stops before it is ready the wait exits 5 at once. Read `docker logs` for why.
+  One that had already stopped before the wait also ends `--healthy`, but `--started` waits for it to
+  be started again, so a container that crashed before the wait runs into `--timeout`.
 
 ## Busy Machines
 

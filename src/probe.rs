@@ -13,7 +13,7 @@ use std::time::Duration;
 use crate::os;
 use crate::remote::run_with_limit;
 use crate::stats::{Counters, Space};
-use crate::wait::NotFound;
+use crate::wait::CannotRun;
 
 /// Processes whose name, or whole command line with `full`, matches a regular expression.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -189,7 +189,7 @@ impl ContainerState {
             "error during connect",
             "request returned 5",
         ]);
-        match down && !says(&["permission denied"]) {
+        match down && !says(&["permission denied", "access is denied"]) {
             true => ContainerState::NoAnswer(error),
             false => ContainerState::Failed(format!("docker inspect failed: {error}")),
         }
@@ -428,8 +428,8 @@ fn container_state(name: &str) -> ContainerState {
             &String::from_utf8_lossy(&output.stdout),
             &String::from_utf8_lossy(&output.stderr),
         ),
-        Err(e) if e.is::<NotFound>() => {
-            ContainerState::Failed("docker is not installed, or not on the PATH".into())
+        Err(e) if e.is::<CannotRun>() => {
+            ContainerState::Failed(format!("{e}. Is docker installed and on the PATH?"))
         }
         Err(e) => ContainerState::NoAnswer(format!("{e:#}")),
     }
@@ -680,14 +680,15 @@ mod tests {
         ] {
             assert_eq!(failed(down), ContainerState::NoAnswer(down.into()));
         }
-        // Waiting does not fix this one.
-        assert!(matches!(
-            failed(
-                "permission denied while trying to connect to the docker API at \
-                 unix:///var/run/docker.sock"
-            ),
-            ContainerState::Failed(_)
-        ));
+        // Waiting does not fix these.
+        for denied in [
+            "permission denied while trying to connect to the docker API at \
+             unix:///var/run/docker.sock",
+            "error during connect: Get \"http://%2F%2F.%2Fpipe%2Fdocker_engine/v1.48/info\": open \
+             //./pipe/docker_engine: Access is denied.",
+        ] {
+            assert!(matches!(failed(denied), ContainerState::Failed(_)));
+        }
     }
 
     #[test]
