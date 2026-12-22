@@ -193,8 +193,10 @@ fn a_process_wait_matches_whole_command_lines_with_full() {
         "--json",
     ]);
     assert_eq!(code(&output), 0, "{output:?}");
-    let found = &json(&output)["detail"]["processes"];
-    assert_eq!(found[0]["pid"], child.id());
+    // The shell's fork for sleep has the same command line until it runs sleep.
+    let doc = json(&output);
+    let found = doc["detail"]["processes"].as_array().unwrap();
+    assert!(found.iter().any(|p| p["pid"] == child.id()), "{doc}");
     child.wait().unwrap();
     let output = wait_arriba(&["proc", "--full", &regex_escape(&token), "--timeout", "10s"]);
     assert_eq!(code(&output), 0, "{output:?}");
