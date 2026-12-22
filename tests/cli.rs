@@ -355,6 +355,35 @@ fn print_reports_cpu_and_memory() {
     assert!(text.contains("\nCore  CPUs"), "{text}");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_command_that_hangs_does_not_outlast_the_timeout() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["systemctl", "docker"] {
+        let script = dir.path().join(name);
+        std::fs::write(&script, "#!/bin/sh\nexec sleep 25\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let folders = format!("{}:{}", path(dir.path()), std::env::var("PATH").unwrap());
+    let hung = ["unit", "docker"].map(|kind| {
+        Command::new(BIN)
+            .args([kind, "db", "--timeout", "1s"])
+            .env("PATH", &folders)
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    });
+    let start = Instant::now();
+    for child in hung {
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(code(&output), 1, "{output:?}");
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(err.contains("no answer within 5s"), "{err}");
+    }
+    assert!(start.elapsed() < Duration::from_secs(15));
+}
+
 /// A docker command first on the PATH that prints each line of `states` in turn, then the last one
 /// again. A line that is not JSON goes to stderr, as an error does.
 #[cfg(unix)]
