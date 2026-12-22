@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use crate::docker::{Container, ContainerState};
+use crate::http::{Answer, HttpQuery, Reply, is_local};
 use crate::probe::{LogQuery, Probes, ProcQuery, Snapshot, UnitQuery};
 use crate::stats::{Core, Counters, Kind, Usage};
 use crate::units::{Amount, bytes_text, cpus_text, duration_text, share};
@@ -490,6 +491,120 @@ impl Condition for Log {
             summary,
             lines: self.lines.clone(),
             detail: json!({ "matches": self.seen }),
+            ..Outcome::default()
+        }))
+    }
+}
+
+pub struct Http {
+    query: HttpQuery,
+    pub gone: bool,
+    pub changed: bool,
+    pub need: Duration,
+    held: Held,
+    /// The first fitting answer, which `changed` compares the later ones with.
+    first: Option<Reply>,
+}
+
+impl Http {
+    pub fn new(query: HttpQuery) -> Http {
+        Http {
+            query,
+            gone: false,
+            changed: false,
+            need: Duration::ZERO,
+            held: Held::default(),
+            first: None,
+        }
+    }
+
+    /// The answer waited for, as in `answer with 2xx and match 'ready'`.
+    fn wanted(&self) -> String {
+        let statuses = &self.query.statuses;
+        match &self.query.pattern {
+            Some(pattern) => format!("answer with {statuses} and match '{pattern}'"),
+            None => format!("answer with {statuses}"),
+        }
+    }
+}
+
+impl Condition for Http {
+    fn describe(&self) -> String {
+        let url = &self.query.url;
+        let text = match (self.changed, self.gone, &self.query.pattern) {
+            (true, _, Some(pattern)) => format!("what '{pattern}' matches at {url} to change"),
+            (true, ..) => format!("{url} to change"),
+            (_, true, _) => format!("{url} to no longer {}", self.wanted()),
+            _ => format!("{url} to {}", self.wanted()),
+        };
+        text + &for_text(self.need)
+    }
+
+    fn probes(&self) -> Probes {
+        Probes {
+            http: Some(self.query.clone()),
+            ..Probes::default()
+        }
+    }
+
+    fn interval(&self) -> Duration {
+        match is_local(&self.query.url) {
+            true => Duration::from_secs(1),
+            false => Duration::from_secs(10),
+        }
+    }
+
+    fn step(&mut self, _: Option<&Snapshot>, now: &Snapshot, span: Span) -> Result<Step> {
+        let url = &self.query.url;
+        let (reply, mut text) = match &now.http {
+            Some(Answer::Got(reply)) => (Some(reply), reply.status_text()),
+            Some(Answer::Nothing(why)) => (None, why.clone()),
+            Some(Answer::Failed(why)) => bail!("{why}"),
+            // A wait-arriba from before the http wait leaves the answer out.
+            None => bail!(
+                "The check returned no answer from {url}, so the wait-arriba making it may be older than this one"
+            ),
+        };
+        let fits = reply.filter(|reply| self.query.statuses.holds(reply.status));
+        let fitting = fits.filter(|reply| !self.query.body || reply.digest.is_some());
+        if fits.is_some() && fitting.is_none() {
+            text += ", no match";
+        }
+        let held = match (fitting, self.changed) {
+            (Some(reply), true) => {
+                let first = self.first.get_or_insert_with(|| reply.clone());
+                let changed = reply.digest != first.digest;
+                text += match changed {
+                    true => ", changed",
+                    false => ", unchanged",
+                };
+                changed
+            }
+            (None, true) => false,
+            (_, false) => fitting.is_some() != self.gone,
+        };
+        if !self.held.note_at(held, span, self.need) {
+            return Ok(Step::Waiting(text));
+        }
+        let found = fitting.and_then(|reply| reply.found.clone());
+        let mut detail = json!({
+            "status": reply.map(|reply| reply.status),
+            "match": found,
+        });
+        if let Some(first) = &self.first {
+            detail["before"] = json!(first.found);
+        }
+        let summary = match (self.changed, self.gone, &self.query.pattern) {
+            (true, _, Some(pattern)) => format!("What '{pattern}' matches at {url} changed"),
+            (true, ..) => format!("{url} changed"),
+            (_, true, _) => format!("{url} does not {}: {text}", self.wanted()),
+            (.., Some(pattern)) => format!("{url} answers {text} and matches '{pattern}'"),
+            _ => format!("{url} answers {text}"),
+        };
+        Ok(Step::Met(Outcome {
+            summary: summary + &for_text(self.need),
+            lines: found.into_iter().collect(),
+            detail,
             ..Outcome::default()
         }))
     }
@@ -1386,5 +1501,164 @@ mod tests {
         let mut script = Script::new([alive(&[1, 2]), alive(&[2])]);
         let (ended, _) = drive(&mut any, &Guards::default(), &mut script, None, None);
         assert_eq!(met(ended).summary, "Process 1 exited");
+    }
+
+    /// Answers in turn: a status, a status and what matched after a space, or none.
+    fn answers(texts: &[&str]) -> Script {
+        Script::new(texts.iter().map(|text| {
+            let (status, found) = match text.split_once(' ') {
+                Some((status, found)) => (status, Some(found.to_string())),
+                None => (*text, None),
+            };
+            let answer = match status.parse() {
+                Ok(status) => Answer::Got(Reply {
+                    status,
+                    digest: found.clone(),
+                    found,
+                }),
+                Err(_) => Answer::Nothing("no answer (refused)".into()),
+            };
+            Some(Snapshot {
+                http: Some(answer),
+                ..Snapshot::default()
+            })
+        }))
+    }
+
+    fn http(pattern: Option<&str>, statuses: &str) -> Http {
+        let query = HttpQuery {
+            url: "http://box/health".into(),
+            body: pattern.is_some(),
+            pattern: pattern.map(str::to_string),
+            statuses: crate::units::statuses(statuses).unwrap(),
+            ..HttpQuery::default()
+        };
+        Http::new(query)
+    }
+
+    /// How a wait ended and after how many seconds, giving up after 20.
+    fn run_http(mut http: Http, texts: &[&str]) -> (Ended, u64) {
+        let mut script = answers(texts);
+        let (ended, waited) = drive(&mut http, &Guards::default(), &mut script, Some(20), None);
+        (ended, waited.as_secs())
+    }
+
+    #[test]
+    fn an_http_wait_ends_with_a_fitting_answer() {
+        let (ended, waited) = run_http(http(None, "2xx"), &["none", "503", "204"]);
+        assert_eq!(waited, 2);
+        assert_eq!(
+            met(ended).summary,
+            "http://box/health answers 204 No Content"
+        );
+
+        let ready = || http(Some("v2"), "2xx");
+        assert_eq!(
+            ready().describe(),
+            "http://box/health to answer with 2xx and match 'v2'"
+        );
+        // A match in an error page does not count.
+        let (ended, waited) = run_http(ready(), &["200", "500 v2", "200 v2"]);
+        assert_eq!(waited, 2);
+        let outcome = met(ended);
+        assert_eq!(
+            outcome.summary,
+            "http://box/health answers 200 OK and matches 'v2'"
+        );
+        assert_eq!(outcome.lines, ["v2"]);
+        assert_eq!(outcome.detail, json!({ "status": 200, "match": "v2" }));
+
+        for (texts, status) in [
+            (["200"], "200 OK, no match"),
+            (["503"], "503 Service Unavailable"),
+            (["none"], "no answer (refused)"),
+        ] {
+            let (ended, _) = run_http(ready(), &texts);
+            assert!(
+                matches!(&ended, Ended::TimedOut(last) if last == status),
+                "{ended:?}"
+            );
+        }
+
+        let mut held = http(None, "404,5xx");
+        held.need = Duration::from_secs(2);
+        let (ended, waited) = run_http(held, &["404", "200", "500", "404", "404"]);
+        assert_eq!(waited, 4);
+        assert_eq!(
+            met(ended).summary,
+            "http://box/health answers 404 Not Found for 2s"
+        );
+    }
+
+    #[test]
+    fn an_http_wait_for_a_change_compares_fitting_answers_only() {
+        let mut http = http(Some("v[0-9]"), "2xx");
+        http.changed = true;
+        assert_eq!(
+            http.describe(),
+            "what 'v[0-9]' matches at http://box/health to change"
+        );
+        let texts = [
+            "none", "500 v0", "200 v1", "none", "200", "200 v1", "200 v2",
+        ];
+        let (ended, waited) = run_http(http, &texts);
+        assert_eq!(waited, 6);
+        let outcome = met(ended);
+        assert_eq!(
+            outcome.summary,
+            "What 'v[0-9]' matches at http://box/health changed"
+        );
+        assert_eq!(outcome.lines, ["v2"]);
+        assert_eq!(outcome.detail["before"], "v1");
+
+        for (texts, status) in [
+            (["200 v1", "200 v1"], "200 OK, unchanged"),
+            (["200 v1", "200 v2"], "200 OK, changed"),
+        ] {
+            let mut held = self::http(Some("v[0-9]"), "2xx");
+            (held.changed, held.need) = (true, Duration::from_secs(60));
+            let (ended, _) = run_http(held, &texts);
+            assert!(
+                matches!(&ended, Ended::TimedOut(last) if last == status),
+                "{ended:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_http_wait_for_the_end_takes_any_other_answer() {
+        for (texts, summary) in [
+            (["200 v1", "404"], "404 Not Found"),
+            (["200 v1", "none"], "no answer (refused)"),
+            (["200 v1", "200"], "200 OK, no match"),
+        ] {
+            let mut http = http(Some("v1"), "2xx");
+            http.gone = true;
+            let (ended, waited) = run_http(http, &texts);
+            assert_eq!(waited, 1);
+            assert_eq!(
+                met(ended).summary,
+                format!("http://box/health does not answer with 2xx and match 'v1': {summary}")
+            );
+        }
+    }
+
+    #[test]
+    fn an_http_wait_without_an_answer_to_read_is_an_error() {
+        let mut http = http(None, "2xx");
+        let now = Span {
+            from: Duration::ZERO,
+            to: Duration::ZERO,
+        };
+        let err = |http: &mut Http, answer| {
+            let snapshot = Snapshot {
+                http: answer,
+                ..Snapshot::default()
+            };
+            http.step(None, &snapshot, now).err().unwrap().to_string()
+        };
+        assert!(err(&mut http, None).contains("may be older"));
+        let failed = Some(Answer::Failed("Failed to read auth.txt".into()));
+        assert_eq!(err(&mut http, failed), "Failed to read auth.txt");
     }
 }

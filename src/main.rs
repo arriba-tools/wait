@@ -2,6 +2,7 @@ mod cli;
 mod conditions;
 mod docker;
 mod exec;
+mod http;
 mod os;
 mod output;
 mod print;
@@ -24,6 +25,7 @@ use std::time::Duration;
 
 use cli::{Cli, Command, Common};
 use conditions as cond;
+use http::HttpQuery;
 use probe::{ProcQuery, UnitQuery};
 use units::{cpus_mask, cpus_text, duration_text};
 use wait::{Condition, Ended, Guards, Limits, Local, Misses, Source, SystemClock};
@@ -136,6 +138,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 a.common,
             )
         }
+        Command::Http(a) => {
+            let query = HttpQuery {
+                url: a.url,
+                headers: a.header,
+                data: a.data,
+                statuses: a.status,
+                body: a.changed || a.pattern.is_some(),
+                pattern: a.pattern,
+            };
+            let mut http = cond::Http::new(query);
+            (http.changed, http.gone, http.need) = (a.changed, a.gone, a.hold);
+            (Box::new(http), a.common)
+        }
         Command::Cores(a) => {
             let among = a.cpus.map(|set| set.0);
             let cores = cond::Cores::new(a.count, a.below, among, a.pcore, a.hold);
@@ -221,7 +236,7 @@ fn waiting(mut condition: Box<dyn Condition>, common: Common, json: bool) -> Res
     let limits = Limits {
         interval: common.interval.unwrap_or(match common.on {
             Some(_) => Duration::from_secs(10),
-            None => Duration::from_secs(1),
+            None => condition.interval(),
         }),
         timeout: common.timeout,
         misses: common.on.as_ref().map(|_| match common.misses {

@@ -1,6 +1,6 @@
 ---
 name: wait-arriba
-description: Wait for log lines, files, processes, systemd units, Docker containers, idle cores, an idle machine, or CPU, memory, and disk space thresholds, here or on another machine, with the wait-arriba CLI. Use it instead of a sleep loop, an until loop, or a sleep followed by another check whenever a task has to wait for something.
+description: Wait for log lines, files, processes, systemd units, Docker containers, URLs, idle cores, an idle machine, or CPU, memory, and disk space thresholds, here or on another machine, with the wait-arriba CLI. Use it instead of a sleep loop, an until loop, or a sleep followed by another check whenever a task has to wait for something.
 ---
 
 # wait-arriba
@@ -88,6 +88,34 @@ wait-arriba docker web --started --timeout 5m
 - When a container stops before it is ready the wait exits 5 at once. Read `docker logs` for why.
   One that had already stopped before the wait also ends `--healthy`, but `--started` waits for it to
   be started again, so a container that crashed before the wait runs into `--timeout`.
+
+## URLs
+
+```bash
+wait-arriba http localhost:8799 --while-pid 4242 --timeout 1m
+wait-arriba http https://example.com/version.json -p '"build":"1b67666"' --timeout 10m
+wait-arriba http https://example.com/feed.yml -p '^version: .*' --changed --timeout 30m
+wait-arriba http https://example.com/old-page --status 404 --timeout 10m
+wait-arriba http https://api.example.com/balance -H @auth.txt -p '"balance":[^,}]+' --changed --timeout 1h
+wait-arriba http localhost:9444/eval --data 'location.href' -p 'skin://' --timeout 1m
+```
+
+- `http` waits for a 2xx answer, or a status in `--status` such as `200,404` or `5xx`. With `-p` the
+  body must match too, and the first match is printed, cut to 200 characters with a `…`.
+- `--changed` compares each such answer with the first one. Pass `-p` with the part that matters,
+  since pages often hold a time or a random value. A change made before the wait is not seen, so wait
+  for the new value itself when you know it.
+- `--gone` waits for it to stop answering that way. No answer counts, so add `--for` when one failed
+  request should not end the wait.
+- A server that is down or answers with another status is asked again until `--timeout`. The line
+  printed then holds the last answer, as in `with 503 Service Unavailable`. Each request gets at least
+  5 s, so a server that hangs can end the wait that much late.
+- Redirects are followed unless `--status` asks for one.
+- `-H` sends a header and `--data` a POST. Give a token as `-H @FILE`, a file with a line such as
+  `Authorization: Bearer ...`, to keep it off the command line. With `--on`, the other machine makes
+  the request and reads the file.
+- `localhost` and loopback addresses are checked every second and other hosts every 10 s, unless
+  `--interval` is given.
 
 ## Busy Machines
 

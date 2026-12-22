@@ -115,6 +115,10 @@ pub trait Condition {
     fn probes(&self) -> Probes;
     /// Judge a check, given the one before it.
     fn step(&mut self, before: Option<&Snapshot>, now: &Snapshot, span: Span) -> Result<Step>;
+    /// The time between checks from this machine, unless --interval gives one.
+    fn interval(&self) -> Duration {
+        Duration::from_secs(1)
+    }
     /// Whether the outcome names CPUs for {cpus} and {mask}.
     fn picks_cpus(&self) -> bool {
         false

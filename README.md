@@ -5,8 +5,8 @@
 [![codecov](https://codecov.io/gh/arriba-tools/wait/graph/badge.svg)](https://codecov.io/gh/arriba-tools/wait)
 
 A CLI that blocks until something happens: a line in a log, a file, a process or a systemd unit
-ending, a Docker container stopping or turning healthy, an idle core, an idle machine, or CPU use,
-memory use, or disk space crossing a threshold and staying there.
+ending, a Docker container stopping or turning healthy, a URL answering or changing, an idle core, an
+idle machine, or CPU use, memory use, or disk space crossing a threshold and staying there.
 It works the same on Linux, macOS, and Windows, and can watch another machine over ssh.
 
 It replaces the `until ... sleep` loops scripts and coding agents write by hand. Each wait is one
@@ -15,6 +15,7 @@ when the process writing the log dies.
 
 ```
 wait-arriba log run.log -p 'converged|Traceback' --while-pid 4242 --timeout 6h
+wait-arriba http localhost:8080/health --timeout 1m -- ./smoke-test
 wait-arriba cores --for 30s --timeout 2h -- taskset -c {cpus} ./bench
 wait-arriba idle --on build-box --for 1m --timeout 6h
 ```
@@ -66,7 +67,7 @@ Add this line to `~/.claude/CLAUDE.md` so Claude Code reaches for `wait-arriba` 
 sleep loop:
 
 ```
-* Use `wait-arriba` whenever a task waits for something, such as a log line, a file, a process or systemd unit ending, a Docker container, an idle core or machine, or a CPU, memory, or disk space threshold, here or on another machine, rather than a sleep loop. Run `wait-arriba --skill` for a guide to the commands.
+* Use `wait-arriba` whenever a task waits for something, such as a log line, a file, a process or systemd unit ending, a Docker container, a URL, an idle core or machine, or a CPU, memory, or disk space threshold, here or on another machine, rather than a sleep loop. Run `wait-arriba --skill` for a guide to the commands.
 ```
 
 ## Usage
@@ -116,6 +117,26 @@ itself to start and for a container to be created. They exit 5 at once when a co
 One that had already stopped before the wait also ends `--healthy`, while `--started` waits for it to
 be started again.
 
+### URLs
+
+| Command | Waits until |
+|---------|-------------|
+| `http <URL>` | The URL answers with a 2xx status, or one in `--status`, such as `200,404` or `5xx` |
+| `http <URL> -p <PATTERN>` | The body of such an answer also matches the regular expression, line by line |
+| `http <URL> --changed` | The body differs from that of the first such answer, or with `-p` the first match in it does |
+| `http <URL> --gone` | It stops answering that way, where no answer counts too |
+
+A server that is down, unknown, or slow to answer is asked again until `--timeout`, and the last answer
+is printed then. Each request gets the time that is left, but at least 5 s and at most 30 s, so a
+server that hangs can end the wait up to 5 s late. Redirects are followed unless `--status` asks for
+one. `localhost` and loopback addresses are checked every second, and other hosts every 10 s.
+
+With `-p`, the first match is printed once the wait ends, cut to 200 characters with a `…`.
+
+`-H 'NAME: VALUE'` sends a header, and `--data BODY` sends a POST. Either takes `@FILE` to read from a
+file instead, which keeps a token off the command line. With `--on`, the other machine makes the
+request and reads the file.
+
 ### Busy machines
 
 | Command | Waits until |
@@ -141,7 +162,7 @@ These apply to every wait.
 | Option | Description |
 |--------|-------------|
 | `--timeout <DURATION>` | Give up after this long, as in `30m` or `1h30m`, and exit 3 |
-| `--interval <DURATION>` | Time between checks, 1 s by default or 10 s with `--on` |
+| `--interval <DURATION>` | Time between checks, 1 s by default, or 10 s with `--on` or for a URL not on `localhost` |
 | `--while-pid <PID>` | Stop with exit 5 once this process exits |
 | `--while-proc <PATTERN>` | Stop with exit 5 once no process matches |
 | `--while-unit <UNIT>` | Stop with exit 5 once this systemd unit stops |
@@ -207,6 +228,13 @@ Wait for a job on a build server to finish, and print how it ended:
 
 ```
 wait-arriba unit nightly-build.service --on build-box --timeout 24h
+```
+
+Wait for a deploy to go live, by its build or once the build is no longer the current one:
+
+```
+wait-arriba http https://example.com/version.json -p '"build":"1b67666"' --timeout 10m
+wait-arriba http https://example.com/version.json -p '"build":"[^"]+"' --changed --timeout 10m
 ```
 
 Wait for memory to free up before starting a large job:

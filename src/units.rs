@@ -1,5 +1,6 @@
-//! Reading and writing durations, percentages, sizes, and CPU lists.
+//! Reading and writing durations, percentages, sizes, CPU lists, and HTTP statuses.
 
+use serde::{Deserialize, Serialize};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// A duration such as `90`, `90s`, `500ms`, `5m`, `1h30m`, or `2d`. A bare number is seconds.
@@ -151,6 +152,53 @@ pub fn cpu_set(text: &str) -> Result<CpuSet, String> {
     cpu_list(text).map(CpuSet)
 }
 
+/// HTTP statuses, each a first and a last one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Statuses(Vec<(u16, u16)>);
+
+impl Statuses {
+    pub fn holds(&self, status: u16) -> bool {
+        self.0
+            .iter()
+            .any(|&(first, last)| (first..=last).contains(&status))
+    }
+
+    pub fn holds_redirects(&self) -> bool {
+        (300..400).any(|status| self.holds(status))
+    }
+}
+
+impl std::fmt::Display for Statuses {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let texts: Vec<String> = self
+            .0
+            .iter()
+            .map(|&(first, last)| match first == last {
+                true => first.to_string(),
+                false => format!("{}xx", first / 100),
+            })
+            .collect();
+        f.write_str(&texts.join(" or "))
+    }
+}
+
+/// HTTP statuses, as `200`, `5xx`, or `200,404`.
+pub fn statuses(text: &str) -> Result<Statuses, String> {
+    let wrong = || format!("{text} is not an HTTP status such as 200, 5xx, or 200,404");
+    let status = |part: &str| {
+        let (first, last) = match part.to_ascii_lowercase().strip_suffix("xx") {
+            Some(class) => {
+                let class: u16 = class.parse().ok().filter(|class| *class < 10)?;
+                (class * 100, class * 100 + 99)
+            }
+            None => part.parse().ok().map(|status: u16| (status, status))?,
+        };
+        (first >= 100 && last < 600).then_some((first, last))
+    };
+    let found: Option<Vec<_>> = text.split(',').map(|part| status(part.trim())).collect();
+    found.map(Statuses).ok_or_else(wrong)
+}
+
 /// CPUs as a comma-separated list, as taskset -c takes them.
 pub fn cpus_text(cpus: &[usize]) -> String {
     cpus.iter()
@@ -274,5 +322,18 @@ mod tests {
         assert_eq!(duration_text(Duration::from_secs(3720)), "1h02m");
         assert_eq!(bytes_text(512 << 20), "512.0 MiB");
         assert_eq!(bytes_text(10 << 30), "10.0 GiB");
+    }
+
+    #[test]
+    fn statuses_are_single_or_whole_classes() {
+        let some = statuses("204, 5XX").unwrap();
+        assert!(some.holds(204) && some.holds(500) && some.holds(599));
+        assert!(!some.holds(200) && !some.holds(499) && !some.holds_redirects());
+        assert_eq!(some.to_string(), "204 or 5xx");
+        assert!(statuses("301").unwrap().holds_redirects());
+        assert!(statuses("3xx").unwrap().holds_redirects());
+        for bad in ["", "xx", "0xx", "6xx", "99", "600", "2x", "200,", "200-299"] {
+            assert!(statuses(bad).is_err(), "{bad}");
+        }
     }
 }

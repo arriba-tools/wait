@@ -1,5 +1,6 @@
-//! What one check reads: the counters, and the processes, units, containers, files, disks, and log
-//! lines a wait asks about. A check on another machine sends its probes there and reads back the snapshot.
+//! What one check reads: the counters, and the processes, units, containers, files, disks, log lines,
+//! and URL a wait asks about. A check on another machine sends its probes there and reads back the
+//! snapshot.
 
 use anyhow::{Context, Result, bail};
 use regex::Regex;
@@ -12,6 +13,7 @@ use std::time::Duration;
 
 use crate::docker::{self, ContainerState};
 use crate::exec::{CannotRun, run_with_limit};
+use crate::http::{self, Answer, HttpQuery};
 use crate::os;
 use crate::stats::{Counters, Space};
 
@@ -61,13 +63,15 @@ pub struct Probes {
     pub disks: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<LogQuery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http: Option<HttpQuery>,
     /// The time the wait has left, unset when it has no timeout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left: Option<Duration>,
 }
 
 impl Probes {
-    /// The longest one systemctl or docker command may take.
+    /// The longest one systemctl or docker command, or one request, may take.
     fn command_limit(&self) -> Duration {
         let left = self.left.unwrap_or(COMMAND_LIMIT);
         left.clamp(LAST_COMMAND_LIMIT, COMMAND_LIMIT)
@@ -175,6 +179,8 @@ pub struct Snapshot {
     pub disks: Vec<(String, Space)>,
     #[serde(default)]
     pub log: Option<LogRead>,
+    #[serde(default)]
+    pub http: Option<Answer>,
 }
 
 impl Snapshot {
@@ -236,6 +242,8 @@ pub fn take(probes: &Probes) -> Result<Snapshot> {
         .map(|path| Ok((path.clone(), os::disk(path)?)))
         .collect::<Result<_>>()?;
     let log = probes.log.as_ref().map(read_log).transpose()?;
+    let http = probes.http.as_ref();
+    let http = http.map(|query| http::ask(query, probes.command_limit()));
     let counters = probes.counters.then(os::counters).transpose()?;
     Ok(Snapshot {
         counters,
@@ -246,6 +254,7 @@ pub fn take(probes: &Probes) -> Result<Snapshot> {
         files,
         disks,
         log,
+        http,
     })
 }
 
@@ -271,7 +280,7 @@ fn is_waiter(proc: &os::ProcInfo) -> bool {
 
 /// A command line that calls wait-arriba. The subcommand after the name tells a call from a path such
 /// as /src/wait-arriba/bench.py.
-const CALL: &str = r#"wait-arriba(\.exe)?['"]?\s+(--json\s+)?['"]?(log|file|pid|proc|unit|docker|cores|idle|cpu|mem|disk)['"]?\s"#;
+const CALL: &str = r#"wait-arriba(\.exe)?['"]?\s+(--json\s+)?['"]?(log|file|pid|proc|unit|docker|http|cores|idle|cpu|mem|disk)['"]?\s"#;
 
 /// The processes that match only because of a wait: `me` and its ancestors, every other
 /// wait-arriba, and the shells whose command lines hold the wait.
