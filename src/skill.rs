@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result, bail};
 use ring::digest::{SHA256, digest};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::io::Write;
 use std::path::{Component, Path};
 
@@ -27,12 +27,6 @@ pub const SKILLS: &[Skill] = &[Skill {
     text: include_str!("../skills/wait-arriba/SKILL.md"),
 }];
 
-/// The frontmatter field a listing shows.
-#[derive(Deserialize)]
-struct Meta {
-    description: String,
-}
-
 /// The JSON document `--skill list --json` prints.
 #[derive(Serialize)]
 struct Listing {
@@ -43,7 +37,7 @@ struct Listing {
 #[derive(Serialize)]
 struct Entry {
     id: &'static str,
-    summary: String,
+    summary: &'static str,
     version: &'static str,
     files: usize,
     digest: String,
@@ -59,15 +53,12 @@ impl Skill {
             .with_context(|| format!("Skill {} has no frontmatter", self.id))
     }
 
-    /// The description on one line, as a listing shows it.
-    fn summary(&self) -> Result<String> {
-        let meta: Meta = serde_yaml::from_str(self.frontmatter()?)
-            .with_context(|| format!("Skill {} has malformed frontmatter", self.id))?;
-        Ok(meta
-            .description
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" "))
+    /// A frontmatter field, which must be plain text on one line.
+    fn field(&self, name: &str) -> Result<&'static str> {
+        self.frontmatter()?
+            .lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix(": "))
+            .with_context(|| format!("Skill {} has no {name}", self.id))
     }
 
     /// The skill's directory as a tar stream, in the byte layout Skillflag's own exporters write.
@@ -201,7 +192,7 @@ fn listing() -> Result<Listing> {
     for skill in SKILLS {
         skills.push(Entry {
             id: skill.id,
-            summary: skill.summary()?,
+            summary: skill.field("description")?,
             version: env!("CARGO_PKG_VERSION"),
             files: 1,
             digest: skill.digest(),
@@ -226,7 +217,7 @@ pub fn render(request: &[String], json: bool) -> Result<Vec<u8>> {
         ["list"] => {
             let mut out = Vec::new();
             for skill in SKILLS {
-                writeln!(out, "{}\t{}", skill.id, skill.summary()?)?;
+                writeln!(out, "{}\t{}", skill.id, skill.field("description")?)?;
             }
             out
         }
@@ -266,11 +257,14 @@ mod tests {
     #[test]
     fn every_skill_has_the_frontmatter_the_format_requires() {
         for skill in SKILLS {
-            let meta: serde_yaml::Value = serde_yaml::from_str(skill.frontmatter().unwrap())
-                .unwrap_or_else(|e| panic!("{}: {e}", skill.id));
             // The Agent Skills format names a skill after its directory.
-            assert_eq!(meta["name"].as_str(), Some(skill.id));
-            let description = meta["description"].as_str().unwrap_or_default();
+            assert_eq!(skill.field("name").unwrap(), skill.id);
+            let description = skill.field("description").unwrap();
+            // YAML reads these as more than plain text, or as going on to the next line.
+            assert!(description.starts_with(|c: char| c.is_ascii_alphabetic()));
+            assert!(!description.contains(": ") && !description.contains(" #"));
+            let mut lines = skill.frontmatter().unwrap().lines();
+            assert!(lines.all(|line| line.starts_with(|c: char| c.is_ascii_lowercase())));
             assert!(
                 (1..=1024).contains(&description.len()),
                 "{}: description of {} bytes",
