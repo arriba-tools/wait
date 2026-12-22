@@ -42,6 +42,35 @@ impl Held {
     }
 }
 
+/// An amount to be above or below.
+struct Threshold {
+    above: bool,
+    amount: Amount,
+}
+
+impl Threshold {
+    fn holds(&self, value: f64) -> bool {
+        match self.above {
+            true => value > self.amount.limit(),
+            false => value < self.amount.limit(),
+        }
+    }
+
+    fn holds_for(&self, bytes: u64, total: u64) -> bool {
+        self.holds(self.amount.measure(bytes, total))
+    }
+}
+
+impl std::fmt::Display for Threshold {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let side = match self.above {
+            true => "above",
+            false => "below",
+        };
+        write!(f, "{side} {}", self.amount)
+    }
+}
+
 /// ` for 10s`, or nothing when the condition need only hold once.
 fn for_text(need: Duration) -> String {
     match need.is_zero() {
@@ -635,8 +664,7 @@ impl Condition for Idle {
 }
 
 pub struct Cpu {
-    pub above: bool,
-    pub limit: f64,
+    limit: Threshold,
     pub cpus: Option<Vec<usize>>,
     pub need: Duration,
     held: Held,
@@ -644,19 +672,12 @@ pub struct Cpu {
 
 impl Cpu {
     pub fn new(above: bool, limit: f64, cpus: Option<Vec<usize>>, need: Duration) -> Cpu {
+        let amount = Amount::Percent(limit);
         Cpu {
-            above,
-            limit,
+            limit: Threshold { above, amount },
             cpus,
             need,
             held: Held::default(),
-        }
-    }
-
-    fn side(&self) -> &'static str {
-        match self.above {
-            true => "above",
-            false => "below",
         }
     }
 
@@ -670,9 +691,8 @@ impl Cpu {
 impl Condition for Cpu {
     fn describe(&self) -> String {
         format!(
-            "CPU use{} {} {}%{}",
+            "CPU use{} {}{}",
             self.scope(),
-            self.side(),
             self.limit,
             for_text(self.need)
         )
@@ -698,19 +718,14 @@ impl Condition for Cpu {
             Some(cpus) => usage.over(cpus),
             None => usage.all(),
         };
-        let held = match self.above {
-            true => busy > self.limit,
-            false => busy < self.limit,
-        };
-        if !self.held.note(held, span, self.need) {
+        if !self.held.note(self.limit.holds(busy), span, self.need) {
             return Ok(Step::Waiting(format!("CPU use at {}", pct(busy))));
         }
         Ok(Step::Met(Outcome {
             summary: format!(
-                "CPU use{} is at {}, {} {}%{}",
+                "CPU use{} is at {}, {}{}",
                 self.scope(),
                 pct(busy),
-                self.side(),
                 self.limit,
                 for_text(self.need)
             ),
@@ -722,18 +737,16 @@ impl Condition for Cpu {
 
 pub struct Mem {
     pub used: bool,
-    pub above: bool,
-    pub limit: Amount,
+    limit: Threshold,
     pub need: Duration,
     held: Held,
 }
 
 impl Mem {
-    pub fn new(used: bool, above: bool, limit: Amount, need: Duration) -> Mem {
+    pub fn new(used: bool, above: bool, amount: Amount, need: Duration) -> Mem {
         Mem {
             used,
-            above,
-            limit,
+            limit: Threshold { above, amount },
             need,
             held: Held::default(),
         }
@@ -745,24 +758,11 @@ impl Mem {
             false => "available memory",
         }
     }
-
-    fn side(&self) -> &'static str {
-        match self.above {
-            true => "above",
-            false => "below",
-        }
-    }
 }
 
 impl Condition for Mem {
     fn describe(&self) -> String {
-        format!(
-            "{} {} {}{}",
-            self.what(),
-            self.side(),
-            self.limit,
-            for_text(self.need)
-        )
+        format!("{} {}{}", self.what(), self.limit, for_text(self.need))
     }
 
     fn probes(&self) -> Probes {
@@ -781,11 +781,7 @@ impl Condition for Mem {
             true => memory.used(),
             false => memory.available,
         };
-        let value = self.limit.measure(bytes, memory.total);
-        let held = match self.above {
-            true => value > self.limit.limit(),
-            false => value < self.limit.limit(),
-        };
+        let held = self.limit.holds_for(bytes, memory.total);
         let reading = format!(
             "{} at {} ({})",
             self.what(),
@@ -795,13 +791,7 @@ impl Condition for Mem {
         if !self.held.note_at(held, span, self.need) {
             return Ok(Step::Waiting(reading));
         }
-        let mut summary = format!(
-            "{}, {} {}{}",
-            reading,
-            self.side(),
-            self.limit,
-            for_text(self.need)
-        );
+        let mut summary = format!("{}, {}{}", reading, self.limit, for_text(self.need));
         summary[..1].make_ascii_uppercase();
         Ok(Step::Met(Outcome {
             summary,
@@ -814,27 +804,18 @@ impl Condition for Mem {
 /// Available space on the disk holding a path, below or above a share of the disk or a size.
 pub struct Disk {
     pub path: String,
-    pub above: bool,
-    pub limit: Amount,
+    limit: Threshold,
     pub need: Duration,
     held: Held,
 }
 
 impl Disk {
-    pub fn new(path: String, above: bool, limit: Amount, need: Duration) -> Disk {
+    pub fn new(path: String, above: bool, amount: Amount, need: Duration) -> Disk {
         Disk {
             path,
-            above,
-            limit,
+            limit: Threshold { above, amount },
             need,
             held: Held::default(),
-        }
-    }
-
-    fn side(&self) -> &'static str {
-        match self.above {
-            true => "above",
-            false => "below",
         }
     }
 }
@@ -842,9 +823,8 @@ impl Disk {
 impl Condition for Disk {
     fn describe(&self) -> String {
         format!(
-            "available space on {} {} {}{}",
+            "available space on {} {}{}",
             self.path,
-            self.side(),
             self.limit,
             for_text(self.need)
         )
@@ -871,11 +851,7 @@ impl Condition for Disk {
                 self.path
             );
         }
-        let value = self.limit.measure(space.available, space.total);
-        let held = match self.above {
-            true => value > self.limit.limit(),
-            false => value < self.limit.limit(),
-        };
+        let held = self.limit.holds_for(space.available, space.total);
         let reading = format!(
             "available space on {} at {} ({})",
             self.path,
@@ -885,13 +861,7 @@ impl Condition for Disk {
         if !self.held.note_at(held, span, self.need) {
             return Ok(Step::Waiting(reading));
         }
-        let mut summary = format!(
-            "{}, {} {}{}",
-            reading,
-            self.side(),
-            self.limit,
-            for_text(self.need)
-        );
+        let mut summary = format!("{}, {}{}", reading, self.limit, for_text(self.need));
         summary[..1].make_ascii_uppercase();
         Ok(Step::Met(Outcome {
             summary,
