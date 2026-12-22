@@ -6,7 +6,7 @@ use crate::units::{self, Amount};
 #[derive(Parser)]
 #[command(
     name = "wait-arriba",
-    about = "Wait for log lines, files, processes, idle cores, and CPU, memory, and disk space thresholds, here or on another machine",
+    about = "Wait for log lines, files, processes, Docker containers, idle cores, and CPU, memory, and disk space thresholds, here or on another machine",
     version,
     after_help = EXIT_STATUS
 )]
@@ -31,7 +31,8 @@ Exit status:
   2  Bad arguments
   3  --timeout passed first
   4  The --on machine did not answer for --unanswered-for
-  5  What --while-pid, --while-proc, or --while-unit named stopped first
+  5  What --while-pid, --while-proc, or --while-unit named stopped first, or a container did
+     before it was ready
 
 A command after -- runs once the wait ends as asked, and its status becomes wait-arriba's.";
 
@@ -47,6 +48,8 @@ pub enum Command {
     Proc(ProcArgs),
     /// Wait for a systemd unit to stop, on Linux
     Unit(UnitArgs),
+    /// Wait for Docker containers to stop, or with --started or --healthy to be ready
+    Docker(DockerArgs),
     /// Wait for physical cores with every CPU idle, and name their CPUs
     Cores(CoresArgs),
     /// Wait for every CPU to go idle
@@ -201,6 +204,24 @@ pub struct ProcArgs {
 #[derive(Args)]
 pub struct UnitArgs {
     pub unit: String,
+
+    #[command(flatten)]
+    pub common: Common,
+}
+
+#[derive(Args)]
+pub struct DockerArgs {
+    /// The containers' names or IDs
+    #[arg(required = true, value_name = "CONTAINER")]
+    pub containers: Vec<String>,
+
+    /// Wait for all of them to be running instead, and for Docker itself to start
+    #[arg(long, conflicts_with = "healthy")]
+    pub started: bool,
+
+    /// Wait for the health checks of all of them to pass instead, and for Docker itself to start
+    #[arg(long)]
+    pub healthy: bool,
 
     #[command(flatten)]
     pub common: Common,

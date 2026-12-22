@@ -1,6 +1,6 @@
 ---
 name: wait-arriba
-description: Wait for log lines, files, processes, systemd units, idle cores, an idle machine, or CPU, memory, and disk space thresholds, here or on another machine, with the wait-arriba CLI. Use it instead of a sleep loop, an until loop, or a sleep followed by another check whenever a task has to wait for something.
+description: Wait for log lines, files, processes, systemd units, Docker containers, idle cores, an idle machine, or CPU, memory, and disk space thresholds, here or on another machine, with the wait-arriba CLI. Use it instead of a sleep loop, an until loop, or a sleep followed by another check whenever a task has to wait for something.
 ---
 
 # wait-arriba
@@ -28,7 +28,7 @@ in a later turn. This guide is written for AI agents and describes the version t
 | 2 | Bad arguments | Fix the command |
 | 3 | `--timeout` passed first | Find out why before waiting again |
 | 4 | The `--on` machine stopped answering | Check the machine |
-| 5 | What `--while-pid`, `--while-proc`, or `--while-unit` named stopped first | Read its log for the failure |
+| 5 | What `--while-pid`, `--while-proc`, or `--while-unit` named stopped first, or a container did before it was ready | Read its log for the failure |
 
 A command after `--` runs once the wait ends with 0, and its status becomes wait-arriba's. Every
 wait first prints `Waiting for ...` on stderr, and once it ends prints one line saying what ended
@@ -70,6 +70,22 @@ wait-arriba unit bench-run.service --timeout 24h
 - `unit` waits for a systemd unit to stop and prints its result, such as
   `failed (exit-code, status 1)`. It reads the user's units, or the system's with `--system`. A
   transient unit from `systemd-run` that is gone counts as stopped.
+
+## Docker Containers
+
+```bash
+wait-arriba docker migrate --timeout 30m
+wait-arriba docker db cache --healthy --timeout 5m
+wait-arriba docker web --started --timeout 5m
+```
+
+- `docker` waits for every container to stop and prints each exit status, as in
+  `migrate exited (status 1)`. The wait itself still exits 0, so read that status. A container that
+  failed to start or is gone counts as stopped, so check the name first.
+- `--healthy` waits for health checks to pass and `--started` for containers to run. Both also wait
+  for Docker itself to start and for the container to be created. A container without a health check
+  makes `--healthy` exit 1, so use `--started`.
+- When a container stops before it is ready the wait exits 5 at once. Read `docker logs` for why.
 
 ## Busy Machines
 

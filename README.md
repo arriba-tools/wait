@@ -5,8 +5,8 @@
 [![codecov](https://codecov.io/gh/arriba-tools/wait/graph/badge.svg)](https://codecov.io/gh/arriba-tools/wait)
 
 A CLI that blocks until something happens: a line in a log, a file, a process or a systemd unit
-ending, an idle core, an idle machine, or CPU use, memory use, or disk space crossing a threshold
-and staying there.
+ending, a Docker container stopping or turning healthy, an idle core, an idle machine, or CPU use,
+memory use, or disk space crossing a threshold and staying there.
 It works the same on Linux, macOS, and Windows, and can watch another machine over ssh.
 
 It replaces the `until ... sleep` loops scripts and coding agents write by hand. Each wait is one
@@ -66,7 +66,7 @@ Add this line to `~/.claude/CLAUDE.md` so Claude Code reaches for `wait-arriba` 
 sleep loop:
 
 ```
-* Use `wait-arriba` whenever a task waits for something, such as a log line, a file, a process or systemd unit ending, an idle core or machine, or a CPU, memory, or disk space threshold, here or on another machine, rather than a sleep loop. Run `wait-arriba --skill` for a guide to the commands.
+* Use `wait-arriba` whenever a task waits for something, such as a log line, a file, a process or systemd unit ending, a Docker container, an idle core or machine, or a CPU, memory, or disk space threshold, here or on another machine, rather than a sleep loop. Run `wait-arriba --skill` for a guide to the commands.
 ```
 
 ## Usage
@@ -101,6 +101,19 @@ wait-arriba process, so wait for another wait-arriba by its PID. With `--full` i
 that match only because they run a wait for the same pattern, so several waits can share one.
 `unit` reads the user's units, or the system's with `--system`, and counts a transient unit that is
 gone as stopped.
+
+### Docker containers
+
+| Command | Waits until |
+|---------|-------------|
+| `docker <CONTAINER>...` | Every container has stopped, and prints each one's exit status |
+| `docker --started <CONTAINER>...` | Every container is running |
+| `docker --healthy <CONTAINER>...` | Every container's health check passes |
+
+`docker` asks the `docker` command, so it follows the current context and `DOCKER_HOST`. A container
+that failed to start or is gone counts as stopped. `--started` and `--healthy` also wait for Docker
+itself to start and for a container to be created. They exit 5 at once when a container stops first,
+and `--healthy` also when it had already stopped before the wait.
 
 ### Busy machines
 
@@ -153,7 +166,7 @@ and `{mask}` their affinity mask, as `0x44` for `start /affinity` on Windows.
 | 2 | Bad arguments |
 | 3 | `--timeout` passed first |
 | 4 | The `--on` machine did not answer for `--unanswered-for` |
-| 5 | What `--while-pid`, `--while-proc`, or `--while-unit` named stopped first |
+| 5 | What `--while-pid`, `--while-proc`, or `--while-unit` named stopped first, or a container did before it was ready |
 
 ## Another machine
 

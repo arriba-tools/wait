@@ -353,6 +353,62 @@ fn print_reports_cpu_and_memory() {
     assert!(text.contains("\nCore  CPUs"), "{text}");
 }
 
+/// A docker command first on the PATH that prints each line of `states` in turn, then the last one
+/// again. A line that is not JSON goes to stderr, as an error does.
+#[cfg(unix)]
+fn fake_docker(dir: &Path, states: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    const SCRIPT: &str = r##"#!/bin/sh
+d=$(dirname "$0"); n=$(cat "$d/n" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$d/n"
+line=$(sed -n "${n}p" "$d/states"); [ -n "$line" ] || line=$(tail -n 1 "$d/states")
+case $line in "{"*) echo "$line" ;; *) echo; echo "$line" >&2; exit 1 ;; esac
+"##;
+    let script = dir.join("docker");
+    std::fs::write(dir.join("states"), states).unwrap();
+    std::fs::write(&script, SCRIPT).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    format!("{}:{}", path(dir), std::env::var("PATH").unwrap())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_docker_wait_reads_what_docker_says() {
+    let run = |states: &str, args: &[&str]| {
+        let dir = tempfile::tempdir().unwrap();
+        Command::new(BIN)
+            .args(["docker", "db", "--interval", "50ms", "--timeout", "10s"])
+            .args(args)
+            .env("PATH", fake_docker(dir.path(), states))
+            .output()
+            .unwrap()
+    };
+    let running = r#"{"Status":"running","ExitCode":0,"Health":{"Status":"starting"}}"#;
+    let healthy = r#"{"Status":"running","ExitCode":0,"Health":{"Status":"healthy"}}"#;
+    let exited = r#"{"Status":"exited","ExitCode":3}"#;
+    let down = "Cannot connect to the Docker daemon at unix:///x. Is the docker daemon running?";
+
+    let output = run(&format!("{running}\n{exited}\n"), &["--json"]);
+    assert_eq!(code(&output), 0, "{output:?}");
+    assert_eq!(json(&output)["detail"]["containers"][0]["exit_code"], 3);
+
+    let output = run(&format!("{down}\n{running}\n{healthy}\n"), &["--healthy"]);
+    assert_eq!(code(&output), 0, "{output:?}");
+    assert!(stdout(&output).starts_with("Container db is running (healthy)"));
+
+    let output = run(&format!("{running}\n{exited}\n"), &["--healthy"]);
+    assert_eq!(code(&output), 5, "{output:?}");
+    assert!(stdout(&output).starts_with("Stopped because container db exited (status 3)"));
+
+    assert_eq!(code(&run(down, &[])), 1);
+
+    let output = Command::new(BIN)
+        .args(["docker", "db", "--healthy", "--timeout", "10s"])
+        .env("PATH", "/nonexistent")
+        .output()
+        .unwrap();
+    assert_eq!(code(&output), 1, "{output:?}");
+}
+
 #[cfg(unix)]
 #[test]
 fn another_machine_is_checked_through_the_remote_command() {

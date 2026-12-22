@@ -115,6 +115,8 @@ pub struct Outcome {
 pub enum Step {
     Waiting(String),
     Met(Outcome),
+    /// What was waited for can no longer happen, with what stopped.
+    Stopped(String),
 }
 
 /// What a wait is for.
@@ -213,7 +215,7 @@ pub enum Ended {
     TimedOut(String),
     /// The other machine stopped answering, with the last error.
     Unreachable(String),
-    /// A guard stopped first, with what stopped.
+    /// A guard or a container stopped first, with what stopped.
     Stopped(String),
 }
 
@@ -252,6 +254,7 @@ pub fn run(
                 // The condition is judged first, so a log line a process wrote as it exited wins.
                 match condition.step(previous, &snapshot, span)? {
                     Step::Met(outcome) => return Ok(Ended::Met(outcome)),
+                    Step::Stopped(what) => return Ok(Ended::Stopped(what)),
                     Step::Waiting(text) => status = text,
                 }
                 if let Some(stopped) = guards.ended(&snapshot) {

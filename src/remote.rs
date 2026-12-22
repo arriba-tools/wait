@@ -92,7 +92,7 @@ impl Source for Remote {
 }
 
 /// Run a command, and stop it if it takes longer than `limit`.
-fn run_with_limit(mut command: Command, limit: Duration) -> Result<Output> {
+pub fn run_with_limit(mut command: Command, limit: Duration) -> Result<Output> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
