@@ -518,3 +518,104 @@ fn another_machine_is_checked_through_the_remote_command() {
         assert!(start.elapsed() < Duration::from_secs(5));
     }
 }
+
+/// A server that sends each new connection the next of `answers`, then the last one again. An empty
+/// answer keeps the connection open without a word.
+fn serve(answers: &'static [&'static str]) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let mut open = Vec::new();
+        for (at, stream) in listener.incoming().enumerate() {
+            let mut stream = stream.unwrap();
+            let answer = answers[at.min(answers.len() - 1)];
+            if !answer.is_empty() {
+                let _ = stream.read(&mut [0; 4096]);
+                let (status, body) = answer.split_once(' ').unwrap_or((answer, ""));
+                let length = body.len();
+                let text = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+                );
+                stream.write_all(text.as_bytes()).unwrap();
+            }
+            open.push(stream);
+        }
+    });
+    address.to_string()
+}
+
+#[test]
+fn an_http_wait_ends_once_the_server_is_ready() {
+    let server = serve(&["503", "200 v1", "200 v2"]);
+    let output = wait_arriba(&[
+        "http",
+        &server,
+        "--match",
+        "v2",
+        "--interval",
+        "100ms",
+        "--timeout",
+        "20s",
+        "--json",
+    ]);
+    assert_eq!(code(&output), 0, "{output:?}");
+    let doc = json(&output);
+    assert_eq!(doc["detail"]["status"], 200);
+    assert_eq!(doc["lines"][0], "v2");
+    let summary = format!("http://{server} answers 200 OK and matches 'v2'");
+    assert!(doc["summary"].as_str().unwrap().starts_with(&summary));
+}
+
+#[test]
+fn an_http_wait_says_what_it_last_got() {
+    let server = serve(&["503"]);
+    let output = wait_arriba(&["http", &server, "--timeout", "1s"]);
+    assert_eq!(code(&output), 3, "{output:?}");
+    let text = stdout(&output);
+    assert!(text.ends_with(", with 503 Service Unavailable\n"), "{text}");
+}
+
+#[test]
+fn a_server_that_hangs_does_not_outlast_the_timeout() {
+    let server = serve(&[""]);
+    let start = Instant::now();
+    let output = wait_arriba(&["http", &server, "--timeout", "1s"]);
+    assert_eq!(code(&output), 3, "{output:?}");
+    let text = stdout(&output);
+    assert!(text.ends_with(", with no answer within 5s\n"), "{text}");
+    assert!(start.elapsed() < Duration::from_secs(12));
+}
+
+#[test]
+fn an_http_wait_refuses_what_is_not_http() {
+    for args in [
+        ["http", "ftp://box", "--gone"],
+        ["http", "box", "--status=700"],
+        ["http", "box", "--header=Accept"],
+    ] {
+        let output = wait_arriba(&args);
+        assert_eq!(code(&output), 2, "{output:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_http_wait_asks_from_the_other_machine() {
+    let server = serve(&["200 v1", "200 v1", "200 v2"]);
+    let output = Command::new(BIN)
+        .args(["http", &server, "-p", "v[0-9]", "--changed", "--on", "box"])
+        .args(["--interval", "50ms", "--timeout", "20s", "--json"])
+        .env(
+            "WAIT_ARRIBA_REMOTE",
+            format!("env WAIT_ARRIBA_HOST={{host}} {BIN}"),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(code(&output), 0, "{output:?}");
+    let detail = &json(&output)["detail"];
+    assert_eq!(
+        (&detail["before"], &detail["match"]),
+        (&"v1".into(), &"v2".into())
+    );
+}

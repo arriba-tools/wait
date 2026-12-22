@@ -1,12 +1,13 @@
 use clap::{ArgGroup, Args, Parser, Subcommand};
 use std::time::Duration;
 
-use crate::units::{self, Amount};
+use crate::http;
+use crate::units::{self, Amount, Statuses};
 
 #[derive(Parser)]
 #[command(
     name = "wait-arriba",
-    about = "Wait for log lines, files, processes, Docker containers, idle cores, and CPU, memory, and disk space thresholds, here or on another machine",
+    about = "Wait for log lines, files, processes, Docker containers, URLs, idle cores, and CPU, memory, and disk space thresholds, here or on another machine",
     version,
     after_help = EXIT_STATUS
 )]
@@ -50,6 +51,8 @@ pub enum Command {
     Unit(UnitArgs),
     /// Wait for Docker containers to stop, or with --started or --healthy to be ready
     Docker(DockerArgs),
+    /// Wait for a URL to answer, or with --changed or --gone to answer differently
+    Http(HttpArgs),
     /// Wait for physical cores with every CPU idle, and name their CPUs
     Cores(CoresArgs),
     /// Wait for every CPU to go idle
@@ -73,7 +76,7 @@ pub struct Common {
     #[arg(long, value_name = "DURATION", value_parser = units::duration, help_heading = "Waiting")]
     pub timeout: Option<Duration>,
 
-    /// Time between checks [default: 1s, or 10s with --on]
+    /// Time between checks [default: 1s, or 10s with --on or for a URL not on localhost]
     #[arg(long, value_name = "DURATION", value_parser = units::duration, help_heading = "Waiting")]
     pub interval: Option<Duration>,
 
@@ -222,6 +225,45 @@ pub struct DockerArgs {
     /// Wait for the health checks of all of them to pass instead, and for Docker itself to start
     #[arg(long)]
     pub healthy: bool,
+
+    #[command(flatten)]
+    pub common: Common,
+}
+
+#[derive(Args)]
+pub struct HttpArgs {
+    /// The address, where http:// may be left out
+    #[arg(value_parser = http::parse_url)]
+    pub url: String,
+
+    /// The statuses to wait for, as in 200, 5xx, or 200,404. Redirects are followed unless one of
+    /// them is a redirect
+    #[arg(long, value_name = "STATUS", default_value = "2xx", value_parser = units::statuses)]
+    pub status: Statuses,
+
+    /// Regular expression the body must match, line by line
+    #[arg(short, long, visible_alias = "match")]
+    pub pattern: Option<String>,
+
+    /// Wait for the body to differ from the first answer, or only what --pattern matches first in it
+    #[arg(long, conflicts_with = "gone")]
+    pub changed: bool,
+
+    /// Wait for it to stop answering this way instead, where no answer counts too
+    #[arg(long)]
+    pub gone: bool,
+
+    /// Send this header, as in 'Accept: text/plain', or each line of a file with @FILE
+    #[arg(short = 'H', long, value_name = "HEADER", value_parser = http::parse_header)]
+    pub header: Vec<String>,
+
+    /// Send this in a POST, or what a file holds with @FILE
+    #[arg(long, value_name = "BODY")]
+    pub data: Option<String>,
+
+    /// How long it must stay that way
+    #[arg(long = "for", value_name = "DURATION", default_value = "0s", value_parser = units::duration)]
+    pub hold: Duration,
 
     #[command(flatten)]
     pub common: Common,

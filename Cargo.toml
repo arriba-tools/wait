@@ -2,7 +2,7 @@
 name = "wait-arriba"
 version = "1.2.0"
 edition = "2024"
-description = "Wait for processes, Docker containers, idle cores, CPU, memory, and disk space thresholds, files, and log lines, here or on another machine"
+description = "Wait for processes, Docker containers, URLs, idle cores, CPU, memory, and disk space thresholds, files, and log lines, here or on another machine"
 license = "MIT"
 repository = "https://github.com/arriba-tools/wait"
 

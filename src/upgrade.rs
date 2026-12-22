@@ -10,22 +10,13 @@ use self_update::backends::github::Update;
 use self_update::{ReleaseAsset, UpdateStrategy};
 
 use crate::cli::UpgradeArgs;
+use crate::http::init_tls;
 use crate::output::print_json;
 use crate::skill::{self, SKILLS};
 
 const OWNER: &str = "arriba-tools";
 const REPO: &str = "wait";
 const BIN: &str = "wait-arriba";
-
-/// Install the TLS provider that self_update's reqwest client needs, once per process. Ring builds
-/// static musl binaries without cmake, and fetching a release needs no post-quantum key exchange.
-#[allow(deprecated)]
-fn init_tls() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    });
-}
 
 pub fn run(args: &UpgradeArgs, json: bool) -> Result<()> {
     let current = env!("CARGO_PKG_VERSION");
