@@ -689,6 +689,10 @@ impl Condition for Cpu {
         let Some((before, after)) = counters(before, now)? else {
             return Ok(Step::Waiting("measuring".into()));
         };
+        let known = |cpu: &&usize| after.cpus.iter().any(|time| time.cpu == **cpu);
+        if let Some(cpu) = self.cpus.iter().flatten().find(|cpu| !known(cpu)) {
+            bail!("The machine has no CPU {cpu}");
+        }
         let usage = Usage::between(before, after);
         let busy = match &self.cpus {
             Some(cpus) => usage.over(cpus),
@@ -1027,6 +1031,26 @@ mod tests {
             met(ended).summary,
             "CPU use on CPUs 0,2 is at 26.0%, above 20%"
         );
+    }
+
+    #[test]
+    fn a_cpu_wait_on_a_missing_cpu_fails() {
+        let mut idle = Cpu::new(false, 5.0, Some(vec![1, 9]), Duration::ZERO);
+        let limits = crate::wait::Limits {
+            interval: Duration::from_secs(1),
+            timeout: None,
+            misses: None,
+        };
+        let err = crate::wait::run(
+            &mut idle,
+            &Guards::default(),
+            &mut busy_script(0, 6),
+            &crate::wait::testing::FakeClock::default(),
+            &limits,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "The machine has no CPU 9");
     }
 
     #[test]
