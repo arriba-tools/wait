@@ -123,6 +123,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
             };
             (Box::new(cond::Unit { query }), a.common)
         }
+        Command::Docker(a) => {
+            let want = match (a.started, a.healthy) {
+                (true, _) => cond::Want::Started,
+                (_, true) => cond::Want::Healthy,
+                _ => cond::Want::Stopped,
+            };
+            (
+                Box::new(cond::Containers::new(a.containers, want)),
+                a.common,
+            )
+        }
         Command::Cores(a) => {
             let among = a.cpus.map(|set| set.0);
             let cores = cond::Cores::new(a.count, a.below, among, a.pcore, a.hold);

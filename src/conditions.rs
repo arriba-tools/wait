@@ -2,10 +2,10 @@
 
 use anyhow::{Result, bail};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use crate::probe::{LogQuery, Probes, ProcQuery, Snapshot, UnitQuery};
+use crate::probe::{Container, ContainerState, LogQuery, Probes, ProcQuery, Snapshot, UnitQuery};
 use crate::stats::{Core, Counters, Kind, Usage};
 use crate::units::{Amount, bytes_text, cpus_text, duration_text, share};
 use crate::wait::{Condition, Outcome, Span, Step};
@@ -178,6 +178,119 @@ impl Condition for Procs {
         Ok(Step::Met(Outcome {
             summary: summary + &for_text(self.need),
             detail: json!({ "processes": found }),
+            ..Outcome::default()
+        }))
+    }
+}
+
+/// What a docker wait waits for its containers to be.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Want {
+    Stopped,
+    Started,
+    Healthy,
+}
+
+pub struct Containers {
+    names: Vec<String>,
+    want: Want,
+    /// Those seen before they ended.
+    seen: HashSet<String>,
+}
+
+impl Containers {
+    pub fn new(names: Vec<String>, want: Want) -> Containers {
+        Containers {
+            names,
+            want,
+            seen: HashSet::new(),
+        }
+    }
+}
+
+impl Condition for Containers {
+    fn describe(&self) -> String {
+        let what = match self.names.len() {
+            1 => "container",
+            _ => "containers",
+        };
+        let to = match self.want {
+            Want::Stopped => "stop",
+            Want::Started => "start",
+            Want::Healthy => "be healthy",
+        };
+        format!("{what} {} to {to}", self.names.join(", "))
+    }
+
+    fn probes(&self) -> Probes {
+        Probes {
+            containers: self.names.clone(),
+            ..Probes::default()
+        }
+    }
+
+    fn step(&mut self, _: Option<&Snapshot>, now: &Snapshot, _: Span) -> Result<Step> {
+        let mut texts = Vec::new();
+        let mut pending = Vec::new();
+        let mut detail = Vec::new();
+        for name in &self.names {
+            // A wait-arriba from before the docker wait leaves the reading out.
+            let Some(state) = now.container_of(name) else {
+                bail!(
+                    "The check returned no state for container {name}, so the wait-arriba answering it may be older than this one"
+                );
+            };
+            let text = state.describe(name);
+            let gone = Container {
+                status: "gone".into(),
+                ..Container::default()
+            };
+            let container = match (state, self.want) {
+                (ContainerState::Found(container), _) => container,
+                (ContainerState::Gone, _) => &gone,
+                (ContainerState::NoAnswer(_), Want::Started | Want::Healthy) => {
+                    return Ok(Step::Waiting(text));
+                }
+                // Without Docker there is no telling whether or how a container stopped.
+                (ContainerState::NoAnswer(_) | ContainerState::Failed(_), _) => bail!(text),
+            };
+            let is_gone = *state == ContainerState::Gone;
+            let stopped = is_gone || container.ended();
+            let running = container.status == "running";
+            if self.want == Want::Healthy && running && container.health.is_none() {
+                bail!("Container {name} has no health check, so wait for it with --started");
+            }
+            // One that is gone, or that stopped before a wait for it to start, may still start.
+            let too_late = self.seen.contains(name) || self.want == Want::Healthy && !is_gone;
+            if self.want != Want::Stopped && stopped && too_late {
+                return Ok(Step::Stopped(format!("container {text}")));
+            }
+            if !stopped {
+                self.seen.insert(name.clone());
+            }
+            let done = match self.want {
+                Want::Stopped => stopped,
+                Want::Started => running,
+                Want::Healthy => running && container.health.as_deref() == Some("healthy"),
+            };
+            if !done {
+                pending.push(text.clone());
+            }
+            texts.push(text);
+            let mut entry = json!(container);
+            entry["name"] = json!(name);
+            detail.push(entry);
+        }
+        if !pending.is_empty() {
+            return Ok(Step::Waiting(pending.join(", ")));
+        }
+        let what = match texts.len() {
+            1 => "Container",
+            _ => "Containers",
+        };
+        Ok(Step::Met(Outcome {
+            summary: format!("{what} {}", texts.join(", ")),
+            detail: json!({ "containers": detail }),
             ..Outcome::default()
         }))
     }
@@ -1051,6 +1164,142 @@ mod tests {
                 .from,
             Some(0)
         );
+    }
+
+    /// Checks of containers named a, b, and so on. A state is Docker's status with an exit code or a
+    /// health, as in `exited 1` or `running healthy`, or `gone`, or `down` for Docker itself.
+    fn container_script(checks: &[&[&str]]) -> Script {
+        Script::new(checks.iter().map(|states| {
+            let containers = states.iter().zip('a'..).map(|(text, name)| {
+                let (status, more) = text.split_once(' ').unwrap_or((text, ""));
+                let state = match status {
+                    "gone" => ContainerState::Gone,
+                    "down" => ContainerState::NoAnswer("refused".into()),
+                    _ => ContainerState::Found(Container {
+                        status: status.into(),
+                        exit_code: more.parse().unwrap_or_default(),
+                        health: more
+                            .starts_with(char::is_alphabetic)
+                            .then(|| more.to_string()),
+                        ..Container::default()
+                    }),
+                };
+                (name.to_string(), state)
+            });
+            Some(Snapshot {
+                containers: containers.collect(),
+                ..Snapshot::default()
+            })
+        }))
+    }
+
+    fn drive_containers(names: &[&str], want: Want, checks: &[&[&str]]) -> (Ended, Duration) {
+        let names = names.iter().map(|n| n.to_string()).collect();
+        let mut wait = Containers::new(names, want);
+        let mut script = container_script(checks);
+        drive(&mut wait, &Guards::default(), &mut script, Some(9), None)
+    }
+
+    #[test]
+    fn a_docker_wait_ends_once_every_container_stopped() {
+        let (ended, waited) = drive_containers(
+            &["a", "b", "c"],
+            Want::Stopped,
+            &[
+                &["running", "created", "restarting 1"],
+                &["exited 3", "running", "gone"],
+                &["exited 3", "created 127", "gone"],
+            ],
+        );
+        let outcome = met(ended);
+        assert_eq!(
+            outcome.summary,
+            "Containers a exited (status 3), b did not start (status 127), c is gone"
+        );
+        assert_eq!(outcome.detail["containers"][0]["name"], "a");
+        assert_eq!(outcome.detail["containers"][0]["exit_code"], 3);
+        assert_eq!(outcome.detail["containers"][2]["status"], "gone");
+        assert_eq!(waited, Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_docker_wait_for_ready_containers_waits_for_docker_too() {
+        let (ended, waited) = drive_containers(
+            &["a", "b"],
+            Want::Healthy,
+            &[
+                &["down", "down"],
+                &["gone", "gone"],
+                &["running starting", "running healthy"],
+                &["running unhealthy", "running healthy"],
+                &["running healthy", "running healthy"],
+            ],
+        );
+        assert_eq!(
+            met(ended).summary,
+            "Containers a is running (healthy), b is running (healthy)"
+        );
+        assert_eq!(waited, Duration::from_secs(4));
+
+        // One that stopped before the wait may be started again.
+        let (ended, _) = drive_containers(
+            &["a"],
+            Want::Started,
+            &[&["exited 0"], &["exited 0"], &["running"]],
+        );
+        assert_eq!(met(ended).summary, "Container a is running");
+    }
+
+    #[test]
+    fn a_container_that_stops_before_it_is_ready_ends_the_wait() {
+        let cases: [(Want, &[&[&str]], &str); 4] = [
+            (
+                Want::Healthy,
+                &[&["running starting"], &["exited 1"]],
+                "container a exited (status 1)",
+            ),
+            (
+                Want::Healthy,
+                &[&["exited 1"]],
+                "container a exited (status 1)",
+            ),
+            (
+                Want::Healthy,
+                &[&["running starting"], &["gone"]],
+                "container a is gone",
+            ),
+            (
+                Want::Started,
+                &[&["created"], &["created 127"]],
+                "container a did not start (status 127)",
+            ),
+        ];
+        for (want, checks, text) in cases {
+            let (ended, _) = drive_containers(&["a"], want, checks);
+            assert!(
+                matches!(&ended, Ended::Stopped(t) if t == text),
+                "{ended:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_docker_wait_that_cannot_end_is_an_error() {
+        for (want, state, text) in [
+            (Want::Stopped, "down", "Docker is not answering"),
+            (Want::Healthy, "running", "no health check"),
+        ] {
+            let mut wait = Containers::new(vec!["a".into()], want);
+            let now = container_script(&[&[state]]).answers[0].clone().unwrap();
+            let span = Span {
+                from: Duration::ZERO,
+                to: Duration::ZERO,
+            };
+            let Err(e) = wait.step(None, &now, span) else {
+                panic!("{state} did not fail");
+            };
+            assert!(e.to_string().contains(text), "{e}");
+        }
     }
 
     #[test]

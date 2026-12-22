@@ -1,5 +1,5 @@
-//! What one check reads: the counters, and the processes, units, files, disks, and log lines a wait
-//! asks about. A check on another machine sends its probes there and reads back the snapshot.
+//! What one check reads: the counters, and the processes, units, containers, files, disks, and log
+//! lines a wait asks about. A check on another machine sends its probes there and reads back the snapshot.
 
 use anyhow::{Context, Result, bail};
 use regex::Regex;
@@ -8,9 +8,12 @@ use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::process::Command;
+use std::time::Duration;
 
 use crate::os;
+use crate::remote::run_with_limit;
 use crate::stats::{Counters, Space};
+use crate::wait::NotFound;
 
 /// Processes whose name, or whole command line with `full`, matches a regular expression.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -48,6 +51,9 @@ pub struct Probes {
     pub procs: Vec<ProcQuery>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub units: Vec<UnitQuery>,
+    /// The names or IDs of Docker containers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub containers: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
     /// Paths whose disk's space to read.
@@ -118,6 +124,100 @@ impl UnitState {
     }
 }
 
+/// What Docker says of a container.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContainerState {
+    Found(Container),
+    Gone,
+    /// Docker is not running, or is still starting.
+    NoAnswer(String),
+    /// Docker cannot be asked, as when it is not installed.
+    Failed(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Container {
+    pub status: String,
+    pub exit_code: i64,
+    pub out_of_memory: bool,
+    /// Set only for a container with a health check.
+    pub health: Option<String>,
+}
+
+impl Container {
+    /// Whether it ran and stopped, or failed to start.
+    pub fn ended(&self) -> bool {
+        matches!(self.status.as_str(), "exited" | "dead") || self.failed_to_start()
+    }
+
+    /// Docker leaves a container it could not start as created, with the status of the failure.
+    fn failed_to_start(&self) -> bool {
+        self.status == "created" && self.exit_code != 0
+    }
+}
+
+impl ContainerState {
+    /// What `docker inspect` said, from whether it succeeded and what it printed.
+    fn parse(ok: bool, stdout: &str, stderr: &str) -> ContainerState {
+        if ok {
+            let state: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap_or_default();
+            let Some(status) = state["Status"].as_str() else {
+                let text = format!("docker inspect printed no state: {}", stdout.trim());
+                return ContainerState::Failed(text);
+            };
+            return ContainerState::Found(Container {
+                status: status.to_string(),
+                exit_code: state["ExitCode"].as_i64().unwrap_or_default(),
+                out_of_memory: state["OOMKilled"].as_bool().unwrap_or_default(),
+                health: state["Health"]["Status"]
+                    .as_str()
+                    .filter(|health| !matches!(*health, "" | "none"))
+                    .map(str::to_string),
+            });
+        }
+        let error = stderr.trim().to_string();
+        let lower = error.to_lowercase();
+        let says = |texts: &[&str]| texts.iter().any(|text| lower.contains(text));
+        // The error for a missing socket also says "no such file".
+        if says(&["no such container", "no such object"]) {
+            return ContainerState::Gone;
+        }
+        let down = says(&[
+            "cannot connect to the docker daemon",
+            "failed to connect to the docker api",
+            "error during connect",
+            "request returned 5",
+        ]);
+        match down && !says(&["permission denied"]) {
+            true => ContainerState::NoAnswer(error),
+            false => ContainerState::Failed(format!("docker inspect failed: {error}")),
+        }
+    }
+
+    /// The state of container `name` as people read it, as in `db exited (status 1)`.
+    pub fn describe(&self, name: &str) -> String {
+        let container = match self {
+            ContainerState::Found(container) => container,
+            ContainerState::Gone => return format!("{name} is gone"),
+            ContainerState::NoAnswer(e) => return format!("Docker is not answering: {e}"),
+            ContainerState::Failed(e) => return e.clone(),
+        };
+        let memory = match container.out_of_memory {
+            true => ", out of memory",
+            false => "",
+        };
+        let ending = format!("(status {}{memory})", container.exit_code);
+        match (container.status.as_str(), &container.health) {
+            _ if container.failed_to_start() => format!("{name} did not start {ending}"),
+            _ if container.ended() => format!("{name} exited {ending}"),
+            ("restarting", _) => format!("{name} is restarting {ending}"),
+            (status, Some(health)) => format!("{name} is {status} ({health})"),
+            (status, None) => format!("{name} is {status}"),
+        }
+    }
+}
+
 /// New lines a log query read.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LogRead {
@@ -145,6 +245,8 @@ pub struct Snapshot {
     #[serde(default)]
     pub units: Vec<(UnitQuery, UnitState)>,
     #[serde(default)]
+    pub containers: Vec<(String, ContainerState)>,
+    #[serde(default)]
     pub files: Vec<(String, bool)>,
     #[serde(default)]
     pub disks: Vec<(String, Space)>,
@@ -164,6 +266,11 @@ impl Snapshot {
         self.units.iter().find(|(q, _)| q == query).map(|(_, s)| s)
     }
 
+    pub fn container_of(&self, name: &str) -> Option<&ContainerState> {
+        let mut found = self.containers.iter();
+        found.find(|(n, _)| n == name).map(|(_, state)| state)
+    }
+
     pub fn exists(&self, path: &str) -> bool {
         self.files.iter().any(|(p, exists)| p == path && *exists)
     }
@@ -173,8 +280,8 @@ impl Snapshot {
     }
 }
 
-/// Answer `probes` on this machine. Processes and units are read before files and logs, so a line
-/// a process wrote just before it exited is seen in the same check as its exit.
+/// Answer `probes` on this machine. Processes, units, and containers are read before files and logs,
+/// so a line a process wrote just before it exited is seen in the same check as its exit.
 pub fn take(probes: &Probes) -> Result<Snapshot> {
     let alive = probes
         .pids
@@ -194,6 +301,7 @@ pub fn take(probes: &Probes) -> Result<Snapshot> {
     for query in &probes.units {
         units.push((query.clone(), unit_state(query)?));
     }
+    let containers = container_states(&probes.containers);
     let files = probes
         .files
         .iter()
@@ -211,6 +319,7 @@ pub fn take(probes: &Probes) -> Result<Snapshot> {
         alive,
         procs,
         units,
+        containers,
         files,
         disks,
         log,
@@ -237,6 +346,10 @@ fn is_waiter(proc: &os::ProcInfo) -> bool {
     proc.name == "wait-arriba" || proc.name.eq_ignore_ascii_case("wait-arriba.exe")
 }
 
+/// A command line that calls wait-arriba. The subcommand after the name tells a call from a path such
+/// as /src/wait-arriba/bench.py.
+const CALL: &str = r#"wait-arriba(\.exe)?['"]?\s+(--json\s+)?['"]?(log|file|pid|proc|unit|docker|cores|idle|cpu|mem|disk)['"]?\s"#;
+
 /// The processes that match only because of a wait: `me` and its ancestors, every other
 /// wait-arriba, and the shells whose command lines hold the wait.
 fn waiting(list: &[os::ProcInfo], pattern: &Regex, full: bool, me: u32) -> HashSet<u32> {
@@ -246,11 +359,7 @@ fn waiting(list: &[os::ProcInfo], pattern: &Regex, full: bool, me: u32) -> HashS
         return skip;
     }
     // A script that calls wait-arriba does not name it on its command line, so it still matches.
-    // The subcommand after the name tells a call from a path such as /src/wait-arriba/bench.py.
-    let call = Regex::new(
-        r#"wait-arriba(\.exe)?['"]?\s+(--json\s+)?['"]?(log|file|pid|proc|unit|cores|idle|cpu|mem|disk)['"]?\s"#,
-    )
-    .expect("a valid pattern");
+    let call = Regex::new(CALL).expect("a valid pattern");
     let shells: Vec<&os::ProcInfo> = list
         .iter()
         .filter(|p| p.cmdline.as_deref().is_some_and(|c| call.is_match(c)))
@@ -291,6 +400,39 @@ fn matching(query: &ProcQuery, list: &[os::ProcInfo], me: u32) -> Result<Vec<Pro
             name: p.name.clone(),
         })
         .collect())
+}
+
+/// The longest one `docker inspect` may take. A Docker that is starting can hang.
+const DOCKER_LIMIT: Duration = Duration::from_secs(20);
+
+fn container_states(names: &[String]) -> Vec<(String, ContainerState)> {
+    let mut states: Vec<(String, ContainerState)> = Vec::new();
+    for name in names {
+        let state = match states.last() {
+            // The next container would only wait out the same limit.
+            Some((_, silent @ ContainerState::NoAnswer(_))) => silent.clone(),
+            _ => container_state(name),
+        };
+        states.push((name.clone(), state));
+    }
+    states
+}
+
+fn container_state(name: &str) -> ContainerState {
+    let mut command = Command::new("docker");
+    command.args(["inspect", "--type", "container"]);
+    command.args(["--format", "{{json .State}}", "--", name]);
+    match run_with_limit(command, DOCKER_LIMIT) {
+        Ok(output) => ContainerState::parse(
+            output.status.success(),
+            &String::from_utf8_lossy(&output.stdout),
+            &String::from_utf8_lossy(&output.stderr),
+        ),
+        Err(e) if e.is::<NotFound>() => {
+            ContainerState::Failed("docker is not installed, or not on the PATH".into())
+        }
+        Err(e) => ContainerState::NoAnswer(format!("{e:#}")),
+    }
 }
 
 /// A unit's state from `systemctl show`, which knows every unit, loaded or not.
@@ -465,6 +607,87 @@ mod tests {
         let gone = UnitState::parse("LoadState=not-found\nActiveState=inactive\n");
         assert!(!gone.running());
         assert_eq!(gone.describe(), "gone");
+    }
+
+    #[test]
+    fn every_wait_counts_as_a_call() {
+        use clap::CommandFactory;
+        let call = Regex::new(CALL).unwrap();
+        for command in crate::cli::Cli::command().get_subcommands() {
+            let name = command.get_name();
+            let waits = !matches!(name, "print" | "upgrade");
+            assert_eq!(call.is_match(&format!("wait-arriba {name} x")), waits);
+        }
+    }
+
+    #[test]
+    fn containers_report_their_state() {
+        let found = |json: &str| ContainerState::parse(true, json, "");
+        let ended = |state: &ContainerState| match state {
+            ContainerState::Found(container) => container.ended(),
+            other => panic!("{other:?}"),
+        };
+        for (json, text, over) in [
+            (
+                r#"{"Status":"exited","OOMKilled":true,"ExitCode":137}"#,
+                "db exited (status 137, out of memory)",
+                true,
+            ),
+            (
+                r#"{"Status":"created","ExitCode":127,"Error":"runc create failed"}"#,
+                "db did not start (status 127)",
+                true,
+            ),
+            (
+                r#"{"Status":"created","ExitCode":0}"#,
+                "db is created",
+                false,
+            ),
+            (
+                r#"{"Status":"restarting","Running":true,"ExitCode":4}"#,
+                "db is restarting (status 4)",
+                false,
+            ),
+            (
+                r#"{"Status":"running","ExitCode":0,"Health":{"Status":"starting","Log":[]}}"#,
+                "db is running (starting)",
+                false,
+            ),
+            (
+                r#"{"Status":"running","ExitCode":0,"Health":{"Status":"none"}}"#,
+                "db is running",
+                false,
+            ),
+        ] {
+            let state = found(json);
+            assert_eq!(state.describe("db"), text);
+            assert_eq!(ended(&state), over, "{json}");
+        }
+        assert!(matches!(found("[]"), ContainerState::Failed(_)));
+    }
+
+    #[test]
+    fn docker_errors_tell_a_missing_container_from_a_missing_docker() {
+        let failed = |stderr: &str| ContainerState::parse(false, "\n", stderr);
+        assert_eq!(
+            failed("Error response from daemon: No such container: db\n"),
+            ContainerState::Gone
+        );
+        for down in [
+            "failed to connect to the docker API at unix:///x.sock; check if the path is correct \
+             and if the daemon is running: dial unix /x.sock: connect: no such file or directory",
+            "Cannot connect to the Docker daemon at tcp://127.0.0.1:1. Is the docker daemon running?",
+        ] {
+            assert_eq!(failed(down), ContainerState::NoAnswer(down.into()));
+        }
+        // Waiting does not fix this one.
+        assert!(matches!(
+            failed(
+                "permission denied while trying to connect to the docker API at \
+                 unix:///var/run/docker.sock"
+            ),
+            ContainerState::Failed(_)
+        ));
     }
 
     #[test]
