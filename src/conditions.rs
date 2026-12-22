@@ -5,7 +5,8 @@ use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use crate::probe::{Container, ContainerState, LogQuery, Probes, ProcQuery, Snapshot, UnitQuery};
+use crate::docker::{Container, ContainerState};
+use crate::probe::{LogQuery, Probes, ProcQuery, Snapshot, UnitQuery};
 use crate::stats::{Core, Counters, Kind, Usage};
 use crate::units::{Amount, bytes_text, cpus_text, duration_text, share};
 use crate::wait::{Condition, Outcome, Span, Step};

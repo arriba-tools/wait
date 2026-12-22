@@ -5,6 +5,7 @@ use anyhow::Result;
 use serde_json::Value;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::exec::CannotRun;
 use crate::os;
 use crate::probe::{self, Probes, ProcQuery, Snapshot, UnitQuery};
 use crate::units::duration_text;
@@ -40,19 +41,6 @@ impl Clock for SystemClock {
         std::thread::sleep(d);
     }
 }
-
-/// A check that failed because its program is missing or may not be run, which trying again does not
-/// fix.
-#[derive(Debug)]
-pub struct CannotRun(pub String);
-
-impl std::fmt::Display for CannotRun {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for CannotRun {}
 
 /// Where checks are answered: this machine or another one.
 pub trait Source {

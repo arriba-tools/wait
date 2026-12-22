@@ -1,5 +1,7 @@
 mod cli;
 mod conditions;
+mod docker;
+mod exec;
 mod os;
 mod output;
 mod print;
