@@ -61,7 +61,24 @@ pub struct Probes {
     pub disks: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<LogQuery>,
+    /// The time the wait has left, unset when it has no timeout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<Duration>,
 }
+
+impl Probes {
+    /// The longest one systemctl or docker command may take.
+    fn command_limit(&self) -> Duration {
+        let left = self.left.unwrap_or(COMMAND_LIMIT);
+        left.clamp(LAST_COMMAND_LIMIT, COMMAND_LIMIT)
+    }
+}
+
+/// systemctl gives up by itself after 25 s, and says why.
+const COMMAND_LIMIT: Duration = Duration::from_secs(30);
+
+/// The check at the timeout has no time left, but should still get its answer.
+const LAST_COMMAND_LIMIT: Duration = Duration::from_secs(5);
 
 /// A process a query matched.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -299,9 +316,9 @@ pub fn take(probes: &Probes) -> Result<Snapshot> {
     }
     let mut units = Vec::new();
     for query in &probes.units {
-        units.push((query.clone(), unit_state(query)?));
+        units.push((query.clone(), unit_state(query, probes.command_limit())?));
     }
-    let containers = container_states(&probes.containers);
+    let containers = container_states(&probes.containers, probes.command_limit());
     let files = probes
         .files
         .iter()
@@ -402,27 +419,24 @@ fn matching(query: &ProcQuery, list: &[os::ProcInfo], me: u32) -> Result<Vec<Pro
         .collect())
 }
 
-/// The longest one `docker inspect` may take. A Docker that is starting can hang.
-const DOCKER_LIMIT: Duration = Duration::from_secs(20);
-
-fn container_states(names: &[String]) -> Vec<(String, ContainerState)> {
+fn container_states(names: &[String], limit: Duration) -> Vec<(String, ContainerState)> {
     let mut states: Vec<(String, ContainerState)> = Vec::new();
     for name in names {
         let state = match states.last() {
             // The next container would only wait out the same limit.
             Some((_, silent @ ContainerState::NoAnswer(_))) => silent.clone(),
-            _ => container_state(name),
+            _ => container_state(name, limit),
         };
         states.push((name.clone(), state));
     }
     states
 }
 
-fn container_state(name: &str) -> ContainerState {
+fn container_state(name: &str, limit: Duration) -> ContainerState {
     let mut command = Command::new("docker");
     command.args(["inspect", "--type", "container"]);
     command.args(["--format", "{{json .State}}", "--", name]);
-    match run_with_limit(command, DOCKER_LIMIT) {
+    match run_with_limit(command, limit) {
         Ok(output) => ContainerState::parse(
             output.status.success(),
             &String::from_utf8_lossy(&output.stdout),
@@ -436,7 +450,7 @@ fn container_state(name: &str) -> ContainerState {
 }
 
 /// A unit's state from `systemctl show`, which knows every unit, loaded or not.
-fn unit_state(query: &UnitQuery) -> Result<UnitState> {
+fn unit_state(query: &UnitQuery, limit: Duration) -> Result<UnitState> {
     let mut command = Command::new("systemctl");
     if !query.system {
         command.arg("--user");
@@ -447,12 +461,10 @@ fn unit_state(query: &UnitQuery) -> Result<UnitState> {
         "--",
         &query.name,
     ]);
-    let output = match command.output() {
+    let output = match run_with_limit(command, limit) {
         Ok(output) => output,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            bail!("systemctl is not here: systemd units exist on Linux only")
-        }
-        Err(e) => return Err(e).context("Failed to run systemctl"),
+        Err(e) if e.is::<CannotRun>() => bail!("{e}. Systemd units exist on Linux only"),
+        Err(e) => return Err(e).with_context(|| format!("systemctl show {} failed", query.name)),
     };
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr);

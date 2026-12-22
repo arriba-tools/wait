@@ -242,6 +242,9 @@ pub fn run(
         last_wall = wall;
         let mut probes = condition.probes();
         guards.add_to(&mut probes);
+        probes.left = limits
+            .timeout
+            .map(|timeout| timeout.saturating_sub(clock.now()));
         match source.take(&probes) {
             Ok(snapshot) => {
                 misses = 0;
@@ -437,6 +440,12 @@ mod tests {
         let (ended, waited) = drive(&mut never(), &Guards::default(), &mut script, Some(5), None);
         assert!(matches!(ended, Ended::TimedOut(status) if status == "check 6"));
         assert_eq!(waited, Duration::from_secs(5));
+        let left: Vec<u64> = script
+            .asked
+            .iter()
+            .map(|p| p.left.unwrap().as_secs())
+            .collect();
+        assert_eq!(left, [5, 4, 3, 2, 1, 0]);
     }
 
     #[test]
