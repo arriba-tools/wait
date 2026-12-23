@@ -6,6 +6,8 @@ use std::ffi::CString;
 use std::fs;
 use std::mem::zeroed;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -111,12 +113,13 @@ pub fn processes(full: bool) -> Result<Vec<ProcInfo>> {
 }
 
 /// The space on the disk holding `path`, from statvfs.
-pub fn disk(path: &str) -> Result<Space> {
-    let c_path = CString::new(path).with_context(|| format!("{path} holds a NUL byte"))?;
+pub fn disk(path: &Path) -> Result<Space> {
+    let c_path = CString::new(path.as_os_str().as_bytes())
+        .with_context(|| format!("{} holds a NUL byte", path.display()))?;
     let mut stat: libc::statvfs = unsafe { zeroed() };
     if unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) } != 0 {
         return Err(std::io::Error::last_os_error())
-            .with_context(|| format!("Failed to read the space on {path}"));
+            .with_context(|| format!("Failed to read the space on {}", path.display()));
     }
     let block = stat.f_frsize as u64;
     Ok(Space {

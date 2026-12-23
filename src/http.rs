@@ -12,6 +12,7 @@ use std::net::IpAddr;
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
+use crate::os::home_path;
 use crate::units::{Statuses, duration_text};
 
 /// A request, and what to read of its answer. The machine that sends it reads the files it names.
@@ -114,9 +115,8 @@ fn send(query: &HttpQuery, limit: Duration) -> Result<Answer> {
             .post(&query.url)
             .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(match data.strip_prefix('@') {
-                Some(path) => {
-                    std::fs::read(path).with_context(|| format!("Failed to read {path}"))?
-                }
+                Some(path) => std::fs::read(home_path(path))
+                    .with_context(|| format!("Failed to read {path}"))?,
                 None => data.clone().into_bytes(),
             }),
         None => client.get(&query.url),
@@ -197,8 +197,8 @@ fn headers(given: &[String]) -> Result<HeaderMap> {
             map.append(name, value);
             continue;
         };
-        let lines =
-            std::fs::read_to_string(path).with_context(|| format!("Failed to read {path}"))?;
+        let lines = std::fs::read_to_string(home_path(path))
+            .with_context(|| format!("Failed to read {path}"))?;
         for (at, line) in lines.lines().enumerate() {
             if line.trim().is_empty() {
                 continue;

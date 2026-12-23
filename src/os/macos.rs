@@ -3,6 +3,8 @@
 use anyhow::{Context, Result, bail};
 use std::ffi::{CStr, CString};
 use std::mem::{size_of, zeroed};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -243,12 +245,13 @@ fn cmdline(pid: u32) -> Option<String> {
 
 /// The space on the disk holding `path`, from statfs, whose block counts are 64 bits wide where
 /// statvfs's are 32.
-pub fn disk(path: &str) -> Result<Space> {
-    let c_path = CString::new(path).with_context(|| format!("{path} holds a NUL byte"))?;
+pub fn disk(path: &Path) -> Result<Space> {
+    let c_path = CString::new(path.as_os_str().as_bytes())
+        .with_context(|| format!("{} holds a NUL byte", path.display()))?;
     let mut stat: libc::statfs = unsafe { zeroed() };
     if unsafe { libc::statfs(c_path.as_ptr(), &mut stat) } != 0 {
         return Err(std::io::Error::last_os_error())
-            .with_context(|| format!("Failed to read the space on {path}"));
+            .with_context(|| format!("Failed to read the space on {}", path.display()));
     }
     let block = u64::from(stat.f_bsize);
     Ok(Space {

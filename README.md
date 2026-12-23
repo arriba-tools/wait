@@ -87,6 +87,9 @@ wait-arriba <command> [options] [-- COMMAND...]
 The log need not exist yet, a truncated or replaced log is read again from its start, and a line is
 read only once it ends. The lines that matched are printed once the wait ends.
 
+A path that starts with a quoted `~`, here or in any other command, is in the home folder of the
+machine that `--on` names, or of this one.
+
 ### Processes and units
 
 | Command | Waits until |
