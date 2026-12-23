@@ -7,11 +7,12 @@ use std::fs;
 use std::mem::zeroed;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use super::{ProcInfo, parse};
+use super::{ProcInfo, Task, parse};
 use crate::stats::{Core, Counters, CpuTime, Kind, Space, group_cores};
 use crate::units::cpu_list;
 
@@ -91,22 +92,64 @@ pub fn processes(full: bool) -> Result<Vec<ProcInfo>> {
         if matches!(state, 'Z' | 'X') {
             continue;
         }
-        let cmdline = full
-            .then(|| fs::read(format!("/proc/{pid}/cmdline")).ok())
-            .flatten()
-            .map(|raw| {
-                String::from_utf8_lossy(&raw)
-                    .replace('\0', " ")
-                    .trim()
-                    .to_string()
-            })
-            // Kernel threads have no command line.
-            .filter(|line| !line.is_empty());
+        let cmdline = full.then(|| self::cmdline(pid)).flatten();
         out.push(ProcInfo {
             pid,
             ppid,
             name,
             cmdline,
+        });
+    }
+    Ok(out)
+}
+
+/// A process's command line, which kernel threads do not have.
+pub fn cmdline(pid: u32) -> Option<String> {
+    let raw = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let line = String::from_utf8_lossy(&raw).replace('\0', " ");
+    let line = line.trim();
+    (!line.is_empty()).then(|| line.to_string())
+}
+
+/// When a process started, or None once it has ended.
+pub fn started(pid: u32) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, state, _) = parse::pid_stat(&stat)?;
+    let (_, started) = parse::pid_times(&stat)?;
+    (!matches!(state, 'Z' | 'X')).then_some(started)
+}
+
+pub fn tasks() -> Result<Vec<Task>> {
+    let me = unsafe { libc::geteuid() };
+    let per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
+    let mut out = Vec::new();
+    for ProcInfo {
+        pid, ppid, name, ..
+    } in processes(false)?
+    {
+        let folder = format!("/proc/{pid}");
+        // A process can exit between the listing and the read.
+        let (Ok(stat), Ok(meta)) = (
+            fs::read_to_string(format!("{folder}/stat")),
+            fs::metadata(&folder),
+        ) else {
+            continue;
+        };
+        let (Some((_, state, _)), Some((ticks, started))) =
+            (parse::pid_stat(&stat), parse::pid_times(&stat))
+        else {
+            continue;
+        };
+        let path = fs::read_link(format!("{folder}/exe")).ok();
+        out.push(Task {
+            pid,
+            ppid,
+            name,
+            started,
+            cpu: Duration::from_secs_f64(ticks as f64 / per_second),
+            mine: meta.uid() == me,
+            stopped: matches!(state, 'T' | 't'),
+            path: path.map(|p| p.to_string_lossy().into_owned()),
         });
     }
     Ok(out)

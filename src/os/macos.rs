@@ -8,12 +8,19 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use super::ProcInfo;
+use super::{ProcInfo, Task};
 use crate::stats::{Core, Counters, CpuTime, Kind, Memory, Space};
 
 unsafe extern "C" {
     fn mach_host_self() -> libc::mach_port_t;
     static mach_task_self_: libc::mach_port_t;
+    fn mach_timebase_info(info: *mut MachTimebase) -> libc::c_int;
+}
+
+#[repr(C)]
+struct MachTimebase {
+    numer: u32,
+    denom: u32,
 }
 
 /// The host port, asked for once since each call adds a reference to it.
@@ -209,8 +216,83 @@ fn c_chars(chars: &[libc::c_char]) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+/// The state of a process that a signal has stopped.
+const SSTOP: u32 = 4;
+
+fn start_of(info: &libc::proc_bsdinfo) -> u64 {
+    info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
+}
+
+/// When a process started, or None once it has ended.
+pub fn started(pid: u32) -> Option<u64> {
+    let info = bsd_info(pid)?;
+    (info.pbi_status != SZOMB).then(|| start_of(&info))
+}
+
+pub fn tasks() -> Result<Vec<Task>> {
+    let me = unsafe { libc::geteuid() };
+    let mut out = Vec::new();
+    for ProcInfo {
+        pid, ppid, name, ..
+    } in processes(false)?
+    {
+        let Some(info) = bsd_info(pid) else { continue };
+        let mine = info.pbi_uid == me;
+        out.push(Task {
+            pid,
+            ppid,
+            name,
+            started: start_of(&info),
+            cpu: mine.then(|| cpu_time(pid)).flatten().unwrap_or_default(),
+            mine,
+            stopped: info.pbi_status == SSTOP,
+            path: mine.then(|| program(pid)).flatten(),
+        });
+    }
+    Ok(out)
+}
+
+/// Nanoseconds per tick of the clock that times processes, 125/3 on Apple silicon.
+fn tick() -> f64 {
+    static TICK: OnceLock<f64> = OnceLock::new();
+    *TICK.get_or_init(|| {
+        let mut base = MachTimebase { numer: 1, denom: 1 };
+        unsafe { mach_timebase_info(&mut base) };
+        f64::from(base.numer) / f64::from(base.denom.max(1))
+    })
+}
+
+fn cpu_time(pid: u32) -> Option<Duration> {
+    let mut info: libc::proc_taskinfo = unsafe { zeroed() };
+    let size = size_of::<libc::proc_taskinfo>() as libc::c_int;
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDTASKINFO,
+            0,
+            (&raw mut info).cast(),
+            size,
+        )
+    };
+    let ticks = info.pti_total_user + info.pti_total_system;
+    (read == size).then(|| Duration::from_nanos((ticks as f64 * tick()) as u64))
+}
+
+/// The path of a process's program.
+fn program(pid: u32) -> Option<String> {
+    let mut buf = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let len = unsafe {
+        libc::proc_pidpath(
+            pid as libc::c_int,
+            buf.as_mut_ptr().cast(),
+            buf.len() as u32,
+        )
+    };
+    (len > 0).then(|| String::from_utf8_lossy(&buf[..len as usize]).into_owned())
+}
+
 /// A process's arguments from KERN_PROCARGS2, readable for the user's own processes.
-fn cmdline(pid: u32) -> Option<String> {
+pub fn cmdline(pid: u32) -> Option<String> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
     let mut size = 0usize;
     let sizing = unsafe {

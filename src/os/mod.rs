@@ -7,10 +7,20 @@
 //! - `alive(pid)`, whether a process is still running
 //! - `disk(path)`, the size of the disk holding a path and the space left on it
 //! - `PidWatch`, which sleeps until a watched process exits
+//! - `tasks()`, every process with its owner, start, and CPU time, and `cmdline(pid)`
+//! - `started(pid)`, when a running process started
+//! - `suspend(pid)` and `resume(pid)`, and `detach(command)`, which starts one that outlives this
+//! - `catch_signals()`, `caught_signal()`, `pass_on(signal, pid)`, and `exit_as(status)`
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 pub mod parse;
+
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+pub use unix::*;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -37,6 +47,22 @@ pub struct ProcInfo {
     pub name: String,
     /// The whole command line, when asked for and readable.
     pub cmdline: Option<String>,
+}
+
+/// One process, as a pause looks at it.
+pub struct Task {
+    pub pid: u32,
+    pub ppid: u32,
+    pub name: String,
+    /// When it started, in the units each OS counts in.
+    pub started: u64,
+    /// The CPU time it has used, zero for another user's process where that is not readable.
+    pub cpu: Duration,
+    /// Whether it runs as this user.
+    pub mine: bool,
+    pub stopped: bool,
+    /// The program's path, when readable.
+    pub path: Option<String>,
 }
 
 /// A path with a leading `~` as the home folder, which a shell leaves alone inside quotes.

@@ -59,6 +59,17 @@ pub fn pid_stat(text: &str) -> Option<(String, char, u32)> {
     Some((name, state, ppid))
 }
 
+/// The CPU time a process has used and when it started, in clock ticks, from /proc/PID/stat.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn pid_times(text: &str) -> Option<(u64, u64)> {
+    let fields: Vec<&str> = text
+        .get(text.rfind(')')? + 1..)?
+        .split_whitespace()
+        .collect();
+    let at = |i: usize| fields.get(i)?.parse::<u64>().ok();
+    Some((at(11)? + at(12)?, at(19)?))
+}
+
 /// The arguments in a macOS KERN_PROCARGS2 buffer: the argument count, the executable's path,
 /// NUL padding, then the arguments, each ending in a NUL.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -122,6 +133,13 @@ mod tests {
         let text = "4242 (my (odd) prog) S 17 4242 4242 0 -1 4194560";
         assert_eq!(pid_stat(text), Some(("my (odd) prog".to_string(), 'S', 17)));
         assert_eq!(pid_stat("garbage"), None);
+    }
+
+    #[test]
+    fn pid_times_adds_user_and_system_time() {
+        let text = "42 (a) b) R 1 42 42 0 -1 4194304 9 8 7 6 300 45 3 2 39 19 4 0 987654 1 2";
+        assert_eq!(pid_times(text), Some((345, 987654)));
+        assert_eq!(pid_times("42 (a) R 1"), None);
     }
 
     #[test]

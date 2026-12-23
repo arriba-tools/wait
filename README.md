@@ -6,7 +6,8 @@
 
 A CLI that blocks until something happens: a line in a log, a file, a process or a systemd unit
 ending, a Docker container stopping or turning healthy, a URL answering or changing, an idle core, an
-idle machine, or CPU use, memory use, or disk space crossing a threshold and staying there.
+idle machine, or CPU use, memory use, or disk space crossing a threshold and staying there. It can
+also pause the jobs that keep a machine busy while a benchmark runs.
 It works the same on Linux, macOS, and Windows, and can watch another machine over ssh.
 
 It replaces the `until ... sleep` loops scripts and coding agents write by hand. Each wait is one
@@ -63,11 +64,12 @@ wait-arriba --skill export wait-arriba | tar -x -C ~/.claude/skills
 An installed copy does not follow the binary. `wait-arriba upgrade` exports the skills under
 `~/.claude/skills` again, and after any other upgrade, export them again yourself.
 
-Add this line to `~/.claude/CLAUDE.md` so Claude Code reaches for `wait-arriba` rather than a
-sleep loop:
+Add these lines to `~/.claude/CLAUDE.md` so Claude Code reaches for `wait-arriba` rather than a
+sleep loop or `kill -STOP`:
 
 ```
 * Use `wait-arriba` whenever a task waits for something, such as a log line, a file, a process or systemd unit ending, a Docker container, a URL, an idle core or machine, or a CPU, memory, or disk space threshold, here or on another machine, rather than a sleep loop. Run `wait-arriba --skill` for a guide to the commands.
+* Use `wait-arriba pause -- COMMAND` to pause a machine's busy jobs while a benchmark runs, and `wait-arriba resume` to end a pause early. Never stop jobs with `kill -STOP`, since a job's shell may exit and take the job with it.
 ```
 
 ## Usage
@@ -158,6 +160,37 @@ so a benchmark pinned to it has the core to itself. `--pcore` skips efficiency c
 picks the cores holding the CPUs listed. An amount is a share of memory or of the disk, as `50%`,
 or a size, as `8GiB`.
 
+### Pausing busy jobs
+
+| Command | Does |
+|---------|------|
+| `pause -- COMMAND...` | Pauses this user's busy jobs while the command runs, then resumes them |
+| `pause <PATTERN> -- COMMAND...` | Pauses only the busy jobs that match, by name or with `--full` by command line |
+| `pause --dry-run` | Prints the jobs a pause would stop, and stops none |
+| `resume` | Resumes the jobs a pause stopped, to end it early or after it was killed |
+
+`pause` is for a benchmark on a machine that never goes idle. A job is busy above `--above`, 20% of one
+CPU by default, and jobs that turn busy while the command runs are paused too. `--except <PATTERN>`
+leaves a job running. The jobs are resumed when the command ends, after `--at-most` (2 hours by
+default), or when wait-arriba is stopped or killed. The command's exit status becomes wait-arriba's.
+
+Only processes of the user who runs it are paused. System programs, installed apps, terminals,
+remote sessions, and coding agents go on running, and so does what the command starts, unless it
+detaches within seconds. On Windows compilers and apps are installed in the same place, so only
+Microsoft's own apps are known as such, and others need `--except`.
+
+A shell with job control stops waiting for a job that is paused, and may exit and take the job with
+it. So the shell that started a job is paused before it and resumed after it. A job is left running,
+and named, when its shell cannot stay paused: when that shell also runs `pause`, or sits in a tmux or
+screen window, which resumes it at once.
+
+A paused job is not harmed, but clocks go on: a time limit on it, or a server it talks to, may run
+out. The jobs paused right now are listed in `~/.local/state/wait-arriba/pause.json`, under
+`$XDG_STATE_HOME` instead of `~/.local/state` when that is set, or in `%LOCALAPPDATA%\wait-arriba` on
+Windows. Look there before treating a stopped job as broken.
+`pause` has no `--on`. To pause jobs on another machine, run it there, as in
+`ssh box wait-arriba pause -- ./bench`.
+
 ### Options
 
 These apply to every wait.
@@ -221,6 +254,12 @@ Run a benchmark pinned to an idle core once one has stayed idle for 30 s:
 wait-arriba cores --for 30s --timeout 2h -- taskset -c {cpus} ./bench
 ```
 
+Pause whatever keeps the machine busy, then run a benchmark on a performance core that is idle:
+
+```
+wait-arriba pause -- wait-arriba cores --pcore --timeout 5m -- taskset -c {cpus} ./bench
+```
+
 Wait until no other benchmark has run for a minute, then check the machine:
 
 ```
@@ -262,6 +301,7 @@ wait-arriba disk /data --available-below 20GiB --while-pid 4242 --timeout 24h --
 | Disk space | `statvfs` | `statfs` | `GetDiskFreeSpaceExW` |
 | Processes | `/proc` | `libproc`, and `KERN_PROCARGS2` for command lines | Toolhelp, and the process's command line |
 | Process exit | pidfd | kqueue | Process handle |
+| Pausing a process | `SIGSTOP` | `SIGSTOP` | `NtSuspendProcess` |
 
 Intel Macs do not say which CPUs share a core, so each counts as its own. On Windows machines with
 more than 64 CPUs, only the first processor group is read.

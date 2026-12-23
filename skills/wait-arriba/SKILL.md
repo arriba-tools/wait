@@ -1,6 +1,6 @@
 ---
 name: wait-arriba
-description: Wait for log lines, files, processes, systemd units, Docker containers, URLs, idle cores, an idle machine, or CPU, memory, and disk space thresholds, here or on another machine, with the wait-arriba CLI. Use it instead of a sleep loop, an until loop, or a sleep followed by another check whenever a task has to wait for something.
+description: Wait for log lines, files, processes, systemd units, Docker containers, URLs, idle cores, an idle machine, or CPU, memory, and disk space thresholds, here or on another machine, with the wait-arriba CLI. Use it instead of a sleep loop, an until loop, or a sleep followed by another check whenever a task has to wait for something. Also use it to pause a machine's busy jobs while a benchmark runs, instead of kill -STOP.
 ---
 
 # wait-arriba
@@ -145,6 +145,33 @@ wait-arriba mem --used-below 50% --timeout 1h
   as a share such as `50%` or a size such as `8GiB`.
 - A busy check during `--for` starts the count again, so a short burst is never averaged away.
 
+## Pausing Busy Jobs
+
+When a machine never goes idle, pause its jobs for the length of a benchmark. Ask the user first,
+since it holds up their work:
+
+```bash
+wait-arriba pause --dry-run
+wait-arriba pause -- ./bench
+wait-arriba pause --full 'train\.py' --except eval -- ./bench
+wait-arriba pause -- wait-arriba cores --pcore --timeout 5m -- taskset -c {cpus} ./bench
+wait-arriba resume
+```
+
+- `pause` stops this user's processes above `--above`, 20% of one CPU unless set, runs the command,
+  and resumes them. It keeps looking for new ones while the command runs. System programs, installed
+  apps, terminals, ssh sessions, and coding agents are never paused. On Windows only Microsoft's own
+  apps are known as such, so name others that must keep running with `--except`.
+- `--dry-run` lists what it would stop. Show the user that list when you ask.
+- A job in a tmux or screen window, or started by the shell that runs `pause`, cannot be paused
+  safely. It is named and goes on running, so check for that before trusting a benchmark.
+- Never stop jobs with `kill -STOP` instead. A shell with job control then exits with status 147 or
+  145 and the job dies. `pause` stops the shell first and resumes it last.
+- The jobs are resumed even when the pause is killed, or after `--at-most`, 2 hours unless set. Run
+  `wait-arriba resume` if everything it started was killed at once.
+- A time limit on a paused job keeps counting, so keep the command short or split it.
+- There is no `--on`. Run it on the other machine, as in `ssh box wait-arriba pause -- ./bench`.
+
 ## Disk Space
 
 ```bash
@@ -191,3 +218,8 @@ it in place and exports the installed skills again. Run it only when the user as
 3. **A process name is at most 15 characters on Linux**, so match longer names with `--full`.
 4. **`{cpus}` and `{mask}` come only from `cores`.** Any other wait refuses them.
 5. **CPU waits need two checks** before the first reading, so they take at least one interval.
+6. **A job that stands still, in state `T`, may be paused.** `~/.local/state/wait-arriba/pause.json`,
+   under `$XDG_STATE_HOME` instead of `~/.local/state` when that is set, or
+   `%LOCALAPPDATA%\wait-arriba\pause.json` on Windows, lists the jobs a pause has stopped and when
+   it ends at the latest, as `until`. They resume by themselves, so do not kill or restart them, and
+   run `wait-arriba resume` only when the user asks, since it spoils the benchmark.

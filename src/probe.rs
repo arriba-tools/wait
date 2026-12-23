@@ -280,7 +280,7 @@ fn is_waiter(proc: &os::ProcInfo) -> bool {
 
 /// A command line that calls wait-arriba. The subcommand after the name tells a call from a path such
 /// as /src/wait-arriba/bench.py.
-const CALL: &str = r#"wait-arriba(\.exe)?['"]?\s+(--json\s+)?['"]?(log|file|pid|proc|unit|docker|http|cores|idle|cpu|mem|disk)['"]?\s"#;
+const CALL: &str = r#"wait-arriba(\.exe)?['"]?\s+(--json\s+)?['"]?(log|file|pid|proc|unit|docker|http|cores|idle|cpu|mem|disk|pause)['"]?\s"#;
 
 /// The processes that match only because of a wait: `me` and its ancestors, every other
 /// wait-arriba, and the shells whose command lines hold the wait.
@@ -512,7 +512,7 @@ mod tests {
         let call = Regex::new(CALL).unwrap();
         for command in crate::cli::Cli::command().get_subcommands() {
             let name = command.get_name();
-            let waits = !matches!(name, "print" | "upgrade");
+            let waits = !matches!(name, "print" | "resume" | "upgrade");
             assert_eq!(call.is_match(&format!("wait-arriba {name} x")), waits);
         }
     }

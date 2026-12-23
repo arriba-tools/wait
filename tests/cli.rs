@@ -637,3 +637,246 @@ fn an_http_wait_asks_from_the_other_machine() {
         (&"v1".into(), &"v2".into())
     );
 }
+
+const FOR_A_MINUTE: &str = "import time; end = time.time() + 60\nwhile time.time() < end: pass";
+
+/// What a test finds its own job by, apart from the job of another run of the tests.
+fn job_token(name: &str) -> String {
+    format!("pause-{name}-{}", std::process::id())
+}
+
+/// A job that keeps one CPU busy for at most a minute, with `token` on its command line.
+fn busy(token: &str) -> Command {
+    let mut command = match cfg!(windows) {
+        true => Command::new("python"),
+        false => Command::new("sh"),
+    };
+    match cfg!(windows) {
+        true => command.args(["-c", FOR_A_MINUTE, token]),
+        false => command.args(["-c", "ulimit -t 60; while :; do :; done", token]),
+    };
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    command
+}
+
+/// wait-arriba with its list of paused jobs kept in `dir`.
+fn pausing(dir: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(BIN);
+    command
+        .args(args)
+        .env("XDG_STATE_HOME", dir)
+        .env("LOCALAPPDATA", dir);
+    command
+}
+
+/// The busy jobs with `token` on their command lines, which a paused one is not among.
+fn running(dir: &Path, token: &str) -> usize {
+    let args = [
+        "pause",
+        "--full",
+        token,
+        "--above=1%",
+        "--dry-run",
+        "--json",
+    ];
+    let output = pausing(dir, &args).output().unwrap();
+    json(&output)["jobs"].as_array().unwrap().len()
+}
+
+fn until(what: &str, mut met: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !met() {
+        assert!(start.elapsed() < Duration::from_secs(30), "never {what}");
+    }
+}
+
+#[test]
+fn a_pause_stops_a_job_only_while_the_command_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let token = &job_token("one-job");
+    let mut job = busy(token).spawn().unwrap();
+    until("busy", || running(dir.path(), token) == 1);
+    let check = [
+        "pause",
+        "--full",
+        token,
+        "--above=1%",
+        "--",
+        BIN,
+        "pause",
+        "--full",
+        token,
+        "--above=1%",
+        "--dry-run",
+        "--json",
+    ];
+    let output = pausing(dir.path(), &check).output().unwrap();
+    let after = running(dir.path(), token);
+    job.kill().unwrap();
+    job.wait().unwrap();
+    assert_eq!(code(&output), 0, "{output:?}");
+    assert_eq!(json(&output)["jobs"], serde_json::json!([]), "{output:?}");
+    assert_eq!(after, 1);
+    assert!(!dir.path().join("wait-arriba/pause.json").exists());
+}
+
+#[test]
+fn a_pause_ends_with_the_status_of_its_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let never = path(&dir.path().join("never"));
+    let args = [
+        "pause",
+        "no-such-job",
+        "--",
+        BIN,
+        "file",
+        &never,
+        "--timeout=100ms",
+    ];
+    assert_eq!(code(&pausing(dir.path(), &args).output().unwrap()), 3);
+    let args = ["pause", "no-such-job", "--", "no-such-program"];
+    assert_eq!(code(&pausing(dir.path(), &args).output().unwrap()), 127);
+}
+
+#[test]
+fn jobs_are_resumed_when_the_pause_is_killed() {
+    let dir = tempfile::tempdir().unwrap();
+    let token = &job_token("killed-job");
+    let mut job = busy(token).spawn().unwrap();
+    until("busy", || running(dir.path(), token) == 1);
+    let never = path(&dir.path().join("never"));
+    let args = [
+        "pause",
+        "--full",
+        token,
+        "--above=1%",
+        "--",
+        BIN,
+        "file",
+        &never,
+        "--timeout=20s",
+    ];
+    let mut pause = pausing(dir.path(), &args)
+        .stderr(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    until("paused", || running(dir.path(), token) == 0);
+    let second = pausing(dir.path(), &["pause", "no-such-job", "--", BIN, "print"]);
+    let second = { second }.output().unwrap();
+    pause.kill().unwrap();
+    pause.wait().unwrap();
+    until("resumed", || running(dir.path(), token) == 1);
+    job.kill().unwrap();
+    job.wait().unwrap();
+    assert_eq!(code(&second), 1, "{second:?}");
+    assert!(String::from_utf8_lossy(&second.stderr).contains("already has jobs paused"));
+}
+
+#[test]
+fn resume_ends_a_pause_early_and_its_command_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let token = &job_token("resumed-job");
+    let mut job = busy(token).spawn().unwrap();
+    until("busy", || running(dir.path(), token) == 1);
+    let done = dir.path().join("done");
+    let args = ["pause", "--full", token, "--above=1%", "--"];
+    let command = [BIN, "file", &path(&done), "--timeout=60s"];
+    let mut pause = pausing(dir.path(), &args)
+        .args(command)
+        .stderr(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    until("paused", || running(dir.path(), token) == 0);
+    let resume = pausing(dir.path(), &["resume", "--json"]).output().unwrap();
+    until("resumed", || running(dir.path(), token) == 1);
+    let early = pause.try_wait().unwrap();
+    std::fs::write(&done, "").unwrap();
+    let status = pause.wait().unwrap();
+    let after = running(dir.path(), token);
+    job.kill().unwrap();
+    job.wait().unwrap();
+    assert_eq!(json(&resume)["resumed"], 1, "{resume:?}");
+    assert_eq!((early, status.code(), after), (None, Some(0), 1));
+}
+
+/// A signal resumes the jobs even while the command goes on.
+#[cfg(unix)]
+#[test]
+fn a_signal_resumes_the_jobs_when_the_command_ignores_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let token = &job_token("signaled-job");
+    let mut job = busy(token).spawn().unwrap();
+    until("busy", || running(dir.path(), token) == 1);
+    let done = path(&dir.path().join("done"));
+    let started = dir.path().join("started");
+    let mark = path(&started);
+    let deaf = format!("trap '' TERM; : > {mark}; {BIN} file {done} --timeout 60s");
+    let mut pause = pausing(dir.path(), &["pause", "--full", token, "--above=1%", "--"])
+        .args(["sh", "-c", &deaf])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    until("started", || started.exists());
+    let stopped = running(dir.path(), token) == 0;
+    let pid = pause.id().to_string();
+    Command::new("kill").args(["-TERM", &pid]).status().unwrap();
+    until("resumed", || running(dir.path(), token) == 1);
+    let early = pause.try_wait().unwrap();
+    std::fs::write(&done, "").unwrap();
+    let status = pause.wait().unwrap();
+    job.kill().unwrap();
+    job.wait().unwrap();
+    assert!(stopped);
+    assert_eq!((early, status.code()), (None, Some(0)));
+}
+
+#[test]
+fn no_job_is_paused_past_at_most() {
+    let dir = tempfile::tempdir().unwrap();
+    let token = &job_token("late-job");
+    let mut job = busy(token).spawn().unwrap();
+    until("busy", || running(dir.path(), token) == 1);
+    let args = ["pause", "--full", token, "--above=1%", "--at-most=100ms"];
+    let output = pausing(dir.path(), &args)
+        .args(["--", BIN, "print"])
+        .output()
+        .unwrap();
+    job.kill().unwrap();
+    job.wait().unwrap();
+    assert_eq!(code(&output), 0, "{output:?}");
+    let said = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(!said.contains("  Paused"), "{said}");
+}
+
+/// Such a shell exits with 147 or 145 once its child is stopped, and takes the job with it. One
+/// that runs a script by itself goes by the script's name.
+#[cfg(unix)]
+#[test]
+fn a_shell_with_job_control_outlives_a_pause_of_its_job() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let token = &job_token("job-control");
+    let job = format!("sh -c 'ulimit -t 60; while :; do :; done' {token}");
+    let script = dir.path().join("job-script");
+    let text = format!("#!/bin/bash\nset -m\n{job}\nexit 9\n");
+    std::fs::write(&script, text).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut shell = Command::new(&script).spawn().unwrap();
+    until("busy", || running(dir.path(), token) == 1);
+    let never = path(&dir.path().join("never"));
+    let output = pausing(dir.path(), &["pause", "--full", token, "--above=1%", "--"])
+        .args([BIN, "file", &never, "--timeout=1s"])
+        .output()
+        .unwrap();
+    let after = running(dir.path(), token);
+    let early = shell.try_wait().unwrap();
+    let listed = String::from_utf8_lossy(&output.stderr).into_owned();
+    Command::new("pkill").args(["-f", token]).status().unwrap();
+    shell.wait().unwrap();
+    assert!(listed.contains("the shell that started"), "{listed}");
+    assert_eq!((early, after), (None, 1), "{listed}");
+}

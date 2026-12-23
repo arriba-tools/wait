@@ -5,6 +5,7 @@ mod exec;
 mod http;
 mod os;
 mod output;
+mod pause;
 mod print;
 mod probe;
 mod remote;
@@ -85,6 +86,8 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<ExitCode> {
     let (condition, common): (Box<dyn Condition>, Common) = match cli.command {
         Command::Print(args) => return print::run(&args, cli.json).map(|()| ExitCode::SUCCESS),
+        Command::Pause(args) => return pause::run(&args, cli.json),
+        Command::Resume(args) => return pause::resume(&args, cli.json).map(|()| ExitCode::SUCCESS),
         Command::Upgrade(args) => return upgrade::run(&args, cli.json).map(|()| ExitCode::SUCCESS),
         Command::Log(a) => (
             Box::new(cond::Log::new(a.file, a.pattern, a.count, a.existing)),
@@ -365,7 +368,11 @@ fn then(argv: &[String]) -> ExitCode {
         Ok(status) => std::process::exit(status.code().unwrap_or(1)),
         Err(e) => e,
     };
-    eprintln!("error: Failed to run {}: {error}", argv[0]);
+    failed_to_run(&argv[0], &error)
+}
+
+fn failed_to_run(program: &str, error: &std::io::Error) -> ExitCode {
+    eprintln!("error: Failed to run {program}: {error}");
     // The statuses a shell gives a command it cannot find or cannot run.
     match error.kind() {
         std::io::ErrorKind::NotFound => ExitCode::from(127),

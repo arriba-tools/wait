@@ -63,6 +63,10 @@ pub enum Command {
     Mem(MemArgs),
     /// Wait for the available space on a disk to cross a threshold and stay there
     Disk(DiskArgs),
+    /// Pause this user's busy jobs while a command runs, then resume them
+    Pause(PauseArgs),
+    /// Resume the jobs a pause stopped, to end it early or after it was killed
+    Resume(ResumeArgs),
     /// Print the CPU and memory numbers the waits compare against
     Print(PrintArgs),
     /// Replace wait-arriba with its latest release, then export the installed skills again
@@ -382,6 +386,48 @@ pub struct DiskArgs {
 
     #[command(flatten)]
     pub common: Common,
+}
+
+#[derive(Args)]
+pub struct PauseArgs {
+    /// Regular expression a job's name must match, or its command line with --full. Every busy job
+    /// unless given
+    pub pattern: Option<String>,
+
+    /// Leave jobs matching this running
+    #[arg(long, value_name = "PATTERN")]
+    pub except: Vec<String>,
+
+    /// Match patterns against whole command lines, not only names
+    #[arg(long)]
+    pub full: bool,
+
+    /// Pause only jobs using more than this share of one CPU
+    #[arg(long, value_name = "PERCENT", default_value = "20%", value_parser = units::percent)]
+    pub above: f64,
+
+    /// Resume the jobs after this long even if the command still runs
+    #[arg(long, value_name = "DURATION", default_value = "2h", value_parser = units::duration)]
+    pub at_most: Duration,
+
+    /// Print the jobs a pause would stop, and stop none
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// The command to run while the jobs are paused, whose status becomes wait-arriba's
+    #[arg(
+        last = true,
+        value_name = "COMMAND",
+        required_unless_present = "dry_run"
+    )]
+    pub command: Vec<String>,
+}
+
+#[derive(Args)]
+pub struct ResumeArgs {
+    /// Resume them once the pause that stopped them dies
+    #[arg(long, hide = true)]
+    pub watch: bool,
 }
 
 #[derive(Args)]
