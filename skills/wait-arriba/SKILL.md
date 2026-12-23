@@ -48,6 +48,7 @@ wait-arriba file build.lock --gone --timeout 30m
 - `log` counts only lines added after it starts, unless `--existing` counts those already there.
 - The log need not exist yet, and a log that is truncated or replaced is read from its start.
 - `log` prints the lines that matched, so there is no need to `tail` the log afterwards.
+- With `--on`, quote a path under `~`, as in `'~/run.log'`, so it means the home folder there.
 - A pattern is a regular expression, matched anywhere in a line unless anchored.
 
 ## Processes and Units

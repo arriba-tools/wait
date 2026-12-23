@@ -79,6 +79,24 @@ fn a_file_wait_ends_when_the_file_appears() {
 }
 
 #[test]
+fn a_quoted_tilde_is_the_home_folder() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("run.log"), "done\n").unwrap();
+    let wait = |args: &[&str]| {
+        let mut command = Command::new(BIN);
+        command.args(args).args(["--timeout", "200ms"]);
+        // Windows keeps the home folder in its own variable.
+        command.env("HOME", home.path());
+        command.env("USERPROFILE", home.path());
+        code(&command.output().unwrap())
+    };
+    assert_eq!(wait(&["log", "~/run.log", "-p", "done", "--existing"]), 0);
+    assert_eq!(wait(&["file", "~/run.log"]), 0);
+    assert_eq!(wait(&["file", "~/run.log", "--gone"]), 3);
+    assert_eq!(wait(&["disk", "~", "--available-above=1B", "--for=0s"]), 0);
+}
+
+#[test]
 fn a_timeout_exits_3() {
     let dir = tempfile::tempdir().unwrap();
     let start = Instant::now();

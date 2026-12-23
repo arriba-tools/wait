@@ -8,6 +8,8 @@
 //! - `disk(path)`, the size of the disk holding a path and the space left on it
 //! - `PidWatch`, which sleeps until a watched process exits
 
+use std::path::PathBuf;
+
 pub mod parse;
 
 #[cfg(target_os = "linux")]
@@ -35,4 +37,33 @@ pub struct ProcInfo {
     pub name: String,
     /// The whole command line, when asked for and readable.
     pub cmdline: Option<String>,
+}
+
+/// A path with a leading `~` as the home folder, which a shell leaves alone inside quotes.
+pub fn home_path(path: &str) -> PathBuf {
+    let rest = path.strip_prefix('~');
+    let rest = rest.filter(|rest| rest.is_empty() || rest.starts_with(std::path::is_separator));
+    match rest.zip(std::env::home_dir()) {
+        Some((rest, home)) => {
+            let mut full = home.into_os_string();
+            full.push(rest);
+            full.into()
+        }
+        None => path.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_leading_tilde_alone_is_the_home_folder() {
+        let home = std::env::home_dir().unwrap();
+        assert_eq!(home_path("~"), home);
+        assert_eq!(home_path("~/run.log"), home.join("run.log"));
+        for path in ["~me/run.log", "./~/run.log", "/tmp/~", "run.log", ""] {
+            assert_eq!(home_path(path), PathBuf::from(path));
+        }
+    }
 }

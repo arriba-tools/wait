@@ -234,12 +234,12 @@ pub fn take(probes: &Probes) -> Result<Snapshot> {
     let files = probes
         .files
         .iter()
-        .map(|path| (path.clone(), std::path::Path::new(path).exists()))
+        .map(|path| (path.clone(), os::home_path(path).exists()))
         .collect();
     let disks = probes
         .disks
         .iter()
-        .map(|path| Ok((path.clone(), os::disk(path)?)))
+        .map(|path| Ok((path.clone(), os::disk(&os::home_path(path))?)))
         .collect::<Result<_>>()?;
     let log = probes.log.as_ref().map(read_log).transpose()?;
     let http = probes.http.as_ref();
@@ -361,7 +361,7 @@ fn unit_state(query: &UnitQuery, limit: Duration) -> Result<UnitState> {
 fn read_log(query: &LogQuery) -> Result<LogRead> {
     let pattern = Regex::new(&query.pattern)
         .with_context(|| format!("{} is not a regular expression", query.pattern))?;
-    let mut file = match File::open(&query.path) {
+    let mut file = match File::open(os::home_path(&query.path)) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(LogRead::default()),
         Err(e) => return Err(e).with_context(|| format!("Failed to open {}", query.path)),

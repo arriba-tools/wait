@@ -223,7 +223,7 @@ fn cmdline(pid: u32) -> Option<String> {
 
 /// The space on the disk holding `path`. The call takes a folder, so a file is measured by the
 /// folder holding it, after following links.
-pub fn disk(path: &str) -> Result<Space> {
+pub fn disk(path: &Path) -> Result<Space> {
     let mut folder = PathBuf::from(path);
     if folder.is_file() {
         let file = std::fs::canonicalize(&folder).unwrap_or(folder);
@@ -249,7 +249,8 @@ pub fn disk(path: &str) -> Result<Space> {
     };
     if read == 0 {
         bail!(
-            "Failed to read the space on {path}: {}",
+            "Failed to read the space on {}: {}",
+            path.display(),
             std::io::Error::last_os_error()
         );
     }
