@@ -4,14 +4,9 @@
 [![Lint](https://github.com/arriba-tools/wait/actions/workflows/lint.yml/badge.svg)](https://github.com/arriba-tools/wait/actions/workflows/lint.yml)
 [![codecov](https://codecov.io/gh/arriba-tools/wait/graph/badge.svg)](https://codecov.io/gh/arriba-tools/wait)
 
-A CLI that blocks until something happens: a line in a log, a file, a process or a systemd unit
-ending, a Docker container stopping or turning healthy, a URL answering or changing, an idle core, an
-idle machine, or CPU use, memory use, or disk space crossing a threshold and staying there.
-It works the same on Linux, macOS, and Windows, and can watch another machine over ssh.
-
-It replaces the `until ... sleep` loops scripts and coding agents write by hand. Each wait is one
-call that ends with an exit status saying what ended it, and a wait for a log line can stop at once
-when the process writing the log dies.
+Waits until something happens, then exits with a status that says what ended the wait. Works the same
+on Linux, macOS, and Windows, and can watch another machine over ssh. It replaces the
+`until ... sleep` loops people and coding agents write by hand.
 
 ```
 wait-arriba log run.log -p 'converged|Traceback' --while-pid 4242 --timeout 6h
@@ -19,6 +14,17 @@ wait-arriba http localhost:8080/health --timeout 1m -- ./smoke-test
 wait-arriba cores --for 30s --timeout 2h -- taskset -c {cpus} ./bench
 wait-arriba idle --on build-box --for 1m --timeout 6h
 ```
+
+- [Install](#install)
+- [Commands](#commands): [log](#log), [file](#file), [pid](#pid), [proc](#proc), [unit](#unit),
+  [docker](#docker), [http](#http), [idle](#idle), [cores](#cores), [cpu](#cpu), [mem](#mem),
+  [disk](#disk), [print](#print), [upgrade](#upgrade)
+- [Options for every wait](#options-for-every-wait)
+- [Running a command after the wait](#running-a-command-after-the-wait)
+- [Another machine](#another-machine)
+- [Exit status](#exit-status)
+- [How it measures](#how-it-measures)
+- [Use with Claude](#use-with-claude)
 
 ## Install
 
@@ -29,121 +35,329 @@ on your `PATH`, or build it from source:
 cargo install --git https://github.com/arriba-tools/wait
 ```
 
-`wait-arriba upgrade` replaces the binary with the latest release, once it matches the digest
-GitHub publishes for it and runs. It then exports the installed skills again. `--check` only reports
-whether a newer release is out. Set `GH_TOKEN` to lift GitHub's rate limit for anonymous calls.
-
-## Usage
-
-```
-wait-arriba <command> [options] [-- COMMAND...]
-```
-
-### Logs and files
+## Commands
 
 | Command | Waits until |
 |---------|-------------|
-| `log <FILE> -p <PATTERN>` | A line matching the regular expression is added, or `-n` of them |
-| `file <PATH>` | The file exists, or with `--gone` it does not |
+| [`log`](#log) | A matching line is added to a log |
+| [`file`](#file) | A file exists, or is gone |
+| [`pid`](#pid) | Processes exit, by PID |
+| [`proc`](#proc) | No process matches a pattern, or one does |
+| [`unit`](#unit) | A systemd unit stops |
+| [`docker`](#docker) | Containers stop, run, or turn healthy |
+| [`http`](#http) | A URL answers, matches, changes, or stops answering |
+| [`idle`](#idle) | Every CPU is idle |
+| [`cores`](#cores) | Some physical cores are idle |
+| [`cpu`](#cpu) | CPU use goes above or below a share |
+| [`mem`](#mem) | Memory goes above or below an amount |
+| [`disk`](#disk) | Disk space goes above or below an amount |
 
-`log` counts only lines added after it starts, unless `--existing` counts those already there too.
-The log need not exist yet, a truncated or replaced log is read again from its start, and a line is
-read only once it ends. The lines that matched are printed once the wait ends.
+| Command | Does |
+|---------|------|
+| [`print`](#print) | Prints the CPU and memory numbers the waits compare against |
+| [`upgrade`](#upgrade) | Installs the latest release |
+
+Every wait takes the [same options](#options-for-every-wait), such as `--timeout` and `--on`, and can
+[run a command](#running-a-command-after-the-wait) once it ends.
+
+### log
+
+```
+wait-arriba log <FILE> -p <PATTERN> [OPTIONS]
+```
+
+| Option | Does |
+|--------|------|
+| `-p`, `--pattern <PATTERN>` | The regular expression a line must match |
+| `-n`, `--count <N>` | Waits for this many matching lines, 1 by default |
+| `--existing` | Counts the lines already in the log too, not only new ones |
+
+```
+$ wait-arriba log train.log -p 'converged|Traceback' --timeout 12h
+Waiting for a line matching 'converged|Traceback' in train.log
+train.log has a line matching 'converged|Traceback', after 2h14m at 23:48 UTC
+  epoch 12 loss 0.031 converged
+```
+
+- The log need not exist yet. One that is truncated or replaced is read again from its start.
+- A line is read only once it ends.
+- Add `--while-pid` or `--while-proc` to stop when the program writing the log dies.
+
+### file
+
+```
+wait-arriba file <PATH> [OPTIONS]
+```
+
+| Option | Does |
+|--------|------|
+| `--gone` | Waits for the file to be removed instead |
+| `--for <DURATION>` | How long it must stay that way, 0 s by default |
 
 A path that starts with a quoted `~`, here or in any other command, is in the home folder of the
-machine that `--on` names, or of this one.
+machine being checked.
 
-### Processes and units
+### pid
 
-| Command | Waits until |
+```
+wait-arriba pid <PID>... [OPTIONS]
+```
+
+| Option | Does |
+|--------|------|
+| `--any` | Ends once any of them exits, rather than all |
+
+It learns of each exit from the kernel, so it returns at once.
+
+### proc
+
+```
+wait-arriba proc <PATTERN> [OPTIONS]
+```
+
+| Option | Does |
+|--------|------|
+| `--started` | Waits for a matching process to start instead |
+| `--full` | Matches whole command lines, as `pgrep -f` does, not only names |
+| `--for <DURATION>` | How long it must stay that way, 0 s by default |
+
+| Example | Waits until |
 |---------|-------------|
-| `pid <PID>...` | Every process exits, or the first with `--any` |
-| `proc <PATTERN>` | No process matches, or with `--started` one does |
-| `unit <UNIT>` | The systemd unit stops, on Linux, and prints how it ended |
+| `proc benchmark --for 1m` | No benchmark has run for a minute |
+| `proc --full 'train\.py'` | No command line matches |
+| `proc postgres --started` | One is running |
 
-`pid` learns of each exit from the kernel, through a pidfd on Linux, a kqueue on macOS, and a
-process handle on Windows, so it returns at once. `proc` matches the process name, or with `--full`
-the whole command line as `pgrep -f` does. It never matches its own ancestors or any
-wait-arriba process, so wait for another wait-arriba by its PID. With `--full` it also skips shells
-that match only because they run a wait for the same pattern, so several waits can share one.
-`unit` reads the user's units, or the system's with `--system`, and counts a transient unit that is
-gone as stopped.
+Never matched:
 
-### Docker containers
+- its own ancestors, and any wait-arriba process. Wait for another wait-arriba by its PID.
+- with `--full`, shells that match only because they run a wait for the same pattern
 
-| Command | Waits until |
-|---------|-------------|
-| `docker <CONTAINER>...` | Every container has stopped, and prints each one's exit status |
-| `docker --started <CONTAINER>...` | Every container is running |
-| `docker --healthy <CONTAINER>...` | Every container's health check passes |
+### unit
 
-`docker` asks the `docker` command, so it follows the current context and `DOCKER_HOST`. A container
-that failed to start or is gone counts as stopped. `--started` and `--healthy` also wait for Docker
-itself to start and for a container to be created. They exit 5 at once when a container stops first.
-One that had already stopped before the wait also ends `--healthy`, while `--started` waits for it to
-be started again.
+```
+wait-arriba unit <UNIT> [OPTIONS]
+```
 
-### URLs
+| Option | Does |
+|--------|------|
+| `--system` | Reads the system's units rather than your own |
 
-| Command | Waits until |
-|---------|-------------|
-| `http <URL>` | The URL answers with a 2xx status, or one in `--status`, such as `200,404` or `5xx` |
-| `http <URL> -p <PATTERN>` | The body of such an answer also matches the regular expression, line by line |
-| `http <URL> --changed` | The body differs from that of the first such answer, or with `-p` the first match in it does |
-| `http <URL> --gone` | It stops answering that way, where no answer counts too |
+- Linux only. Prints how the unit ended.
+- A transient unit that is gone counts as stopped.
 
-A server that is down, unknown, or slow to answer is asked again until `--timeout`, and the last answer
-is printed then. Each request gets the time that is left, but at least 5 s and at most 30 s, so a
-server that hangs can end the wait up to 5 s late. Redirects are followed unless `--status` asks for
-one. `localhost` and loopback addresses are checked every second, and other hosts every 10 s.
+### docker
 
-With `-p`, the first match is printed once the wait ends, cut to 200 characters with a `…`.
+```
+wait-arriba docker <CONTAINER>... [OPTIONS]
+```
 
-`-H 'NAME: VALUE'` sends a header, and `--data BODY` sends a POST. Either takes `@FILE` to read from a
-file instead, which keeps a token off the command line. With `--on`, the other machine makes the
-request and reads the file.
-
-### Busy machines
-
-| Command | Waits until |
-|---------|-------------|
-| `idle` | Every CPU stays below `--below`, 10% by default |
-| `cores` | `-n` physical cores, one by default, have every CPU below `--below` |
-| `cpu --below <PCT>` or `--above <PCT>` | CPU use, of all CPUs or of `--cpus`, crosses the line |
-| `mem --available-above <AMOUNT>` | Memory crosses the line, with `--used-below`, `--used-above`, and `--available-below` too |
-| `disk [PATH] --available-below <AMOUNT>` | The space left on the disk holding `PATH`, the current folder by default, crosses the line, with `--available-above` too |
-| `print` | Nothing: it prints the CPU and memory numbers these waits compare against, and exits |
-
-Each of these must hold for `--for`, 10 s by default, and one busy check in that time starts the
-count again. A CPU's use is its busy share of the time between two checks, and `cpu` counts 100% as
-every measured CPU busy. `cores` counts a core as idle only when every one of its hyperthreads is,
-so a benchmark pinned to it has the core to itself. `--pcore` skips efficiency cores, and `--cpus`
-picks the cores holding the CPUs listed. An amount is a share of memory or of the disk, as `50%`,
-or a size, as `8GiB`.
-
-### Options
-
-These apply to every wait.
-
-| Option | Description |
+| Option | Waits until |
 |--------|-------------|
-| `--timeout <DURATION>` | Give up after this long, as in `30m` or `1h30m`, and exit 3 |
-| `--interval <DURATION>` | Time between checks, 1 s by default, or 10 s with `--on` or for a URL not on `localhost` |
-| `--while-pid <PID>` | Stop with exit 5 once this process exits |
-| `--while-proc <PATTERN>` | Stop with exit 5 once no process matches |
-| `--while-unit <UNIT>` | Stop with exit 5 once this systemd unit stops |
-| `--full` | Match process patterns against whole command lines |
-| `--system` | Read system units rather than the user's own |
-| `--on <HOST>` | Check another machine |
-| `--unanswered-for <DURATION>` | With `--on`, exit 4 once the machine has not answered for this long, 10 minutes by default. Time this machine was asleep does not count |
-| `--misses <N>` | With `--on`, exit 4 after this many checks in a row get no answer instead |
-| `-- COMMAND...` | Run a command once the wait ends as asked |
-| `--json` | Print the outcome as JSON |
-| `--skill [<REQUEST> <ID>]` | Print a guide for AI agents, or the bundled skills with `list`, `show ID`, or `export ID` |
+| none | Every container has stopped, and prints each one's exit status |
+| `--started` | Every container is running |
+| `--healthy` | Every container's health check passes |
 
-A command after `--` runs only when the wait ends as asked, and its exit status becomes
-wait-arriba's. After `cores`, `{cpus}` in it becomes the cores' CPUs, as `2,6` for `taskset -c`,
-and `{mask}` their affinity mask, as `0x44` for `start /affinity` on Windows.
+- Uses the `docker` command, so it follows the current context and `DOCKER_HOST`.
+- A container that failed to start or is gone counts as stopped.
+- `--started` and `--healthy` also wait for Docker itself to start and for a container to be created.
+  They exit 5 when a container stops first.
+- For a container that had stopped before the wait, `--healthy` exits 5 and `--started` waits for it to
+  be started again.
+
+### http
+
+```
+wait-arriba http <URL> [OPTIONS]
+```
+
+| Option | Does |
+|--------|------|
+| `--status <STATUS>` | The statuses to wait for, as in `200,404` or `5xx`. `2xx` by default |
+| `-p`, `--pattern <PATTERN>` | The body must also match this regular expression, line by line |
+| `--changed` | Waits for the body to differ from the first answer, or with `-p` its first match |
+| `--gone` | Waits for the URL to stop answering this way. No answer counts too |
+| `-H`, `--header <HEADER>` | Sends this header, as in `'Accept: text/plain'` |
+| `--data <BODY>` | Sends this in a POST |
+| `--for <DURATION>` | How long it must stay that way, 0 s by default |
+
+| Example | Waits until |
+|---------|-------------|
+| `http localhost:8080/health` | A server is up |
+| `http https://example.com/version.json -p '"build":"1b67666"'` | A build is live |
+| `http https://example.com/version.json -p '"build":"[^"]+"' --changed` | The next build is live |
+| `http localhost:8080 --gone` | A server is down |
+
+- `-H @FILE` and `--data @FILE` read from a file, which keeps a token off the command line. With
+  `--on`, the other machine makes the request and reads the file.
+- A server that is down, unknown, or slow is asked again until `--timeout`. The last answer is
+  printed then.
+- Each request gets the time that is left, but at least 5 s and at most 30 s. A server that hangs can
+  end the wait up to 5 s late.
+- Redirects are followed unless `--status` asks for one.
+- With `-p`, the first match is printed, cut to 200 characters.
+
+### idle
+
+```
+wait-arriba idle [OPTIONS]
+```
+
+| Option | Does |
+|--------|------|
+| `--below <PERCENT>` | The busy share every CPU stays below, 10% by default |
+| `--for <DURATION>` | How long every CPU must stay idle, 10 s by default |
+
+One busy check starts the time in `--for` again, here and in the waits below.
+
+### cores
+
+```
+wait-arriba cores [OPTIONS]
+```
+
+| Option | Does |
+|--------|------|
+| `-n`, `--count <N>` | How many idle cores to wait for, 1 by default |
+| `--below <PERCENT>` | The busy share every CPU of a core stays below, 10% by default |
+| `--cpus <LIST>` | Only cores holding one of these CPUs, as in `2` or `0-3,8` |
+| `--pcore` | Only performance cores |
+| `--for <DURATION>` | How long the cores must stay idle, 10 s by default |
+
+Run a benchmark pinned to the core that was found:
+
+```
+wait-arriba cores --for 30s --timeout 2h -- taskset -c {cpus} ./bench
+```
+
+A core is idle only when all its hyperthreads are, so the benchmark has the core to itself.
+
+### cpu
+
+```
+wait-arriba cpu <--below <PERCENT> | --above <PERCENT>> [OPTIONS]
+```
+
+| Option | Does |
+|--------|------|
+| `--below <PERCENT>` | Waits for CPU use below this share, where 100% is every CPU busy |
+| `--above <PERCENT>` | Waits for CPU use above it |
+| `--cpus <LIST>` | Measures only these CPUs, as in `2` or `0-3,8` |
+| `--for <DURATION>` | How long CPU use must stay there, 10 s by default |
+
+### mem
+
+```
+wait-arriba mem <--available-above | --available-below | --used-above | --used-below> <AMOUNT> [OPTIONS]
+```
+
+| Option | Does |
+|--------|------|
+| `--available-above <AMOUNT>`, `--available-below <AMOUNT>` | Compares the memory that is free to use |
+| `--used-above <AMOUNT>`, `--used-below <AMOUNT>` | Compares the memory in use |
+| `--for <DURATION>` | How long memory must stay there, 10 s by default |
+
+An amount is a share, as `50%`, or a size, as `8GiB`. Start a large job once there is room for it:
+
+```
+wait-arriba mem --available-above 16GiB --for 30s --timeout 1h -- ./big-job
+```
+
+### disk
+
+```
+wait-arriba disk [PATH] <--available-above | --available-below> <AMOUNT> [OPTIONS]
+```
+
+| Option | Does |
+|--------|------|
+| `--available-above <AMOUNT>` | Waits for more space than this, as in `10%` or `20GiB` |
+| `--available-below <AMOUNT>` | Waits for less space than this |
+| `--for <DURATION>` | How long the space must stay there, 10 s by default |
+
+It checks the disk that holds `PATH`, the current folder by default. Stop a job before it fills one:
+
+```
+wait-arriba disk /data --available-below 20GiB --while-pid 4242 --timeout 24h -- kill 4242
+```
+
+### print
+
+Prints the CPU and memory numbers the waits compare against, and exits.
+
+```
+$ wait-arriba print
+CPU     72.7% busy over 1s, 10 CPUs in 10 cores
+Memory  26.4 GiB used of 32.0 GiB (82.6%), 5.6 GiB available
+
+Core  CPUs  Kind         Busy
+0     0     efficiency   100%
+...
+9     9     performance  9%
+```
+
+### upgrade
+
+| Command | Does |
+|---------|------|
+| `upgrade` | Installs the latest release, checked against GitHub's digest, and exports installed skills again |
+| `upgrade --check` | Only says whether a newer release is out |
+
+Set `GH_TOKEN` to lift GitHub's rate limit for anonymous calls.
+
+## Options for every wait
+
+| Option | Does |
+|--------|------|
+| `--timeout <DURATION>` | Gives up after this long, as in `30m` or `1h30m`, and exits 3 |
+| `--interval <DURATION>` | Time between checks: 1 s, or 10 s with `--on` or for a URL not on `localhost` |
+| `--while-pid <PID>` | Stops with exit 5 once this process exits |
+| `--while-proc <PATTERN>` | Stops with exit 5 once no process matches |
+| `--while-unit <UNIT>` | Stops with exit 5 once this systemd unit stops |
+| `--full` | Matches process patterns against whole command lines |
+| `--system` | Reads the system's systemd units rather than your own |
+| `--on <HOST>` | Checks [another machine](#another-machine) |
+| `--json` | Prints the outcome as JSON |
+
+Wait for training to converge, but stop if it dies:
+
+```
+wait-arriba log train.log -p 'converged|Traceback' --full --while-proc 'train\.py' --timeout 12h
+```
+
+## Running a command after the wait
+
+A command after `--` runs only when the wait ends as asked. Its exit status becomes wait-arriba's.
+
+After `cores`, these stand for the cores that were found:
+
+| In the command | Becomes |
+|----------------|---------|
+| `{cpus}` | Their CPUs, as `2,6` for `taskset -c` |
+| `{mask}` | Their affinity mask, as `0x44` for `start /affinity` on Windows |
+
+## Another machine
+
+```
+wait-arriba unit nightly-build.service --on build-box --timeout 24h
+```
+
+| Option | Does |
+|--------|------|
+| `--on <HOST>` | The machine to check, over ssh |
+| `--unanswered-for <DURATION>` | Exits 4 once it has not answered for this long, 10 minutes by default |
+| `--misses <N>` | Exits 4 after this many checks in a row without an answer instead |
+
+- wait-arriba must be installed on both machines.
+- The waiting stays on this machine, and each check is a short call. A machine that reboots is picked
+  up again, and nothing is left running there.
+- Time this machine was asleep does not count toward `--unanswered-for`.
+
+The checks go through `ssh -o BatchMode=yes -o ConnectTimeout=10 {host} wait-arriba`. Set
+`WAIT_ARRIBA_REMOTE` to reach machines another way, with `{host}` where the name goes:
+
+```
+export WAIT_ARRIBA_REMOTE='ssh -p 2222 {host} .cargo/bin/wait-arriba'
+```
 
 ## Exit status
 
@@ -155,65 +369,6 @@ and `{mask}` their affinity mask, as `0x44` for `start /affinity` on Windows.
 | 3 | `--timeout` passed first |
 | 4 | The `--on` machine did not answer for `--unanswered-for` |
 | 5 | What `--while-pid`, `--while-proc`, or `--while-unit` named stopped first, or a container did before it was ready |
-
-## Another machine
-
-With `--on`, each check runs `wait-arriba print --raw` on the other machine and reads back its JSON,
-while the waiting stays on this one. So no remote call runs longer than a minute, a machine that
-reboots mid-wait is picked up again, and nothing is left running there when the wait ends.
-wait-arriba must be installed on both.
-
-The checks go through `ssh -o BatchMode=yes -o ConnectTimeout=10 {host} wait-arriba`. Set
-`WAIT_ARRIBA_REMOTE` to reach machines another way, with `{host}` where the name goes:
-
-```
-export WAIT_ARRIBA_REMOTE='ssh -p 2222 {host} .cargo/bin/wait-arriba'
-```
-
-## Examples
-
-Wait for a training run to converge, but stop if it crashes:
-
-```
-wait-arriba log train.log -p 'converged|Traceback' --full --while-proc 'train.py' --timeout 12h
-```
-
-Run a benchmark pinned to an idle core once one has stayed idle for 30 s:
-
-```
-wait-arriba cores --for 30s --timeout 2h -- taskset -c {cpus} ./bench
-```
-
-Wait until no other benchmark has run for a minute, then check the machine:
-
-```
-wait-arriba proc benchmark --for 1m --timeout 3h && wait-arriba print
-```
-
-Wait for a job on a build server to finish, and print how it ended:
-
-```
-wait-arriba unit nightly-build.service --on build-box --timeout 24h
-```
-
-Wait for a deploy to go live, by its build or once the build is no longer the current one:
-
-```
-wait-arriba http https://example.com/version.json -p '"build":"1b67666"' --timeout 10m
-wait-arriba http https://example.com/version.json -p '"build":"[^"]+"' --changed --timeout 10m
-```
-
-Wait for memory to free up before starting a large job:
-
-```
-wait-arriba mem --available-above 16GiB --for 30s --timeout 1h -- ./big-job
-```
-
-Stop a job before it fills its disk:
-
-```
-wait-arriba disk /data --available-below 20GiB --while-pid 4242 --timeout 24h -- kill 4242
-```
 
 ## How it measures
 
