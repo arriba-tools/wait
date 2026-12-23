@@ -33,43 +33,6 @@ cargo install --git https://github.com/arriba-tools/wait
 GitHub publishes for it and runs. It then exports the installed skills again. `--check` only reports
 whether a newer release is out. Set `GH_TOKEN` to lift GitHub's rate limit for anonymous calls.
 
-## Use with Claude
-
-`wait-arriba --skill` prints a guide written for coding agents: when to wait instead of polling,
-every command, and what each exit status asks the agent to do next. It always describes the
-installed version.
-
-The guide is a skill, served through the flags of the
-[Skillflag](https://github.com/osolmaz/skillflag) convention:
-
-| Command | Prints |
-|---------|--------|
-| `wait-arriba --skill list` | Each skill's ID and summary, or with `--json` its version and digest too |
-| `wait-arriba --skill show <ID>` | One skill's `SKILL.md` |
-| `wait-arriba --skill export <ID>` | One skill's directory as a tar stream |
-
-| Skill | Use |
-|-------|-----|
-| `wait-arriba` | The guide to the commands, which `--skill` alone prints |
-
-An agent reads a skill with `show`. To install one instead, unpack an export into the agent's
-skills directory, or pipe it to a Skillflag installer:
-
-```
-mkdir -p ~/.claude/skills
-wait-arriba --skill export wait-arriba | tar -x -C ~/.claude/skills
-```
-
-An installed copy does not follow the binary. `wait-arriba upgrade` exports the skills under
-`~/.claude/skills` again, and after any other upgrade, export them again yourself.
-
-Add this line to `~/.claude/CLAUDE.md` so Claude Code reaches for `wait-arriba` rather than a
-sleep loop:
-
-```
-* Use `wait-arriba` whenever a task waits for something, such as a log line, a file, a process or systemd unit ending, a Docker container, a URL, an idle core or machine, or a CPU, memory, or disk space threshold, here or on another machine, rather than a sleep loop. Run `wait-arriba --skill` for a guide to the commands.
-```
-
 ## Usage
 
 ```
@@ -268,6 +231,43 @@ more than 64 CPUs, only the first processor group is read.
 
 If all you need is to wait for PIDs, sleep, or run a command under a time limit that stops its
 whole process tree, [standby](https://github.com/epistates/standby) does those three well.
+
+## Use with Claude
+
+`wait-arriba --skill` prints a guide written for coding agents: when to wait instead of polling,
+every command, and what each exit status asks the agent to do next. It always describes the
+installed version.
+
+The guide is a skill, served through the flags of the
+[Skillflag](https://github.com/osolmaz/skillflag) convention:
+
+| Command | Prints |
+|---------|--------|
+| `wait-arriba --skill list` | Each skill's ID and summary, or with `--json` its version and digest too |
+| `wait-arriba --skill show <ID>` | One skill's `SKILL.md` |
+| `wait-arriba --skill export <ID>` | One skill's directory as a tar stream |
+
+| Skill | Use |
+|-------|-----|
+| `wait-arriba` | The guide to the commands, which `--skill` alone prints |
+
+An agent reads a skill with `show`. To install one instead, unpack an export into the agent's
+skills directory, or pipe it to a Skillflag installer:
+
+```
+mkdir -p ~/.claude/skills
+wait-arriba --skill export wait-arriba | tar -x -C ~/.claude/skills
+```
+
+An installed copy does not follow the binary. `wait-arriba upgrade` exports the skills under
+`~/.claude/skills` again, and after any other upgrade, export them again yourself.
+
+Add this line to `~/.claude/CLAUDE.md` so Claude Code reaches for `wait-arriba` rather than a
+sleep loop:
+
+```
+* Use `wait-arriba` whenever a task waits for something, such as a log line, a file, a process or systemd unit ending, a Docker container, a URL, an idle core or machine, or a CPU, memory, or disk space threshold, here or on another machine, rather than a sleep loop. Run `wait-arriba --skill` for a guide to the commands.
+```
 
 ## Development
 
