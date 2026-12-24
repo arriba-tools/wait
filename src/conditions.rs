@@ -1,6 +1,7 @@
 //! What each wait command waits for.
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
+use regex::Regex;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -8,7 +9,7 @@ use std::time::Duration;
 use crate::docker::{Container, ContainerState};
 use crate::http::{Answer, HttpQuery, Reply, is_local};
 use crate::probe::{LogQuery, Probes, ProcQuery, Snapshot, UnitQuery};
-use crate::stats::{Core, Counters, Kind, Usage};
+use crate::stats::{Core, Counters, Kind, Load, Usage, gpu_use};
 use crate::units::{Amount, bytes_text, cpus_text, duration_text, share};
 use crate::wait::{Condition, Outcome, Span, Step};
 
@@ -917,6 +918,96 @@ impl Condition for Mem {
     }
 }
 
+/// The use of the busiest GPU, or of the busiest one whose name matches.
+pub struct Gpu {
+    limit: Threshold,
+    pub name: Option<Regex>,
+    pub need: Duration,
+    held: Held,
+}
+
+impl Gpu {
+    pub fn new(above: bool, limit: f64, name: Option<String>, need: Duration) -> Result<Gpu> {
+        let regex = |text: String| {
+            Regex::new(&text).with_context(|| format!("{text} is not a regular expression"))
+        };
+        let amount = Amount::Percent(limit);
+        Ok(Gpu {
+            limit: Threshold { above, amount },
+            name: name.map(regex).transpose()?,
+            need,
+            held: Held::default(),
+        })
+    }
+
+    fn matches(&self, name: &str) -> bool {
+        self.name.as_ref().is_none_or(|regex| regex.is_match(name))
+    }
+}
+
+impl Condition for Gpu {
+    fn describe(&self) -> String {
+        let scope = self.name.as_ref();
+        let scope = scope.map_or(String::new(), |name| format!(" on {name}"));
+        format!("GPU use{scope} {}{}", self.limit, for_text(self.need))
+    }
+
+    fn probes(&self) -> Probes {
+        Probes {
+            gpus: true,
+            ..Probes::default()
+        }
+    }
+
+    fn step(&mut self, before: Option<&Snapshot>, now: &Snapshot, span: Span) -> Result<Step> {
+        let Some(gpus) = &now.gpus else {
+            bail!(
+                "The check returned no GPUs, so the wait-arriba answering it may be older than this one"
+            );
+        };
+        let Some(before) = before.and_then(|before| before.gpus.as_ref()) else {
+            if gpus.is_empty() {
+                bail!("The machine has no GPU whose use can be read");
+            }
+            if !gpus.iter().any(|gpu| self.matches(&gpu.name)) {
+                let names: Vec<&str> = gpus.iter().map(|gpu| gpu.name.as_str()).collect();
+                bail!("No GPU matches, only {} here", names.join(" and "));
+            }
+            return Ok(Step::Waiting("measuring".into()));
+        };
+        let mut used = gpu_use(before, gpus);
+        used.retain(|(gpu, _)| self.matches(&gpu.name));
+        let wanted = gpus.iter().filter(|gpu| self.matches(&gpu.name)).count();
+        let all_read = before.len() == gpus.len() && used.len() == wanted;
+        let busiest = used.iter().max_by(|a, b| a.1.total_cmp(&b.1));
+        // A GPU that was not read may be a busy one.
+        let Some(&(gpu, busy)) = busiest.filter(|_| all_read || self.limit.above) else {
+            self.held = Held::default();
+            return Ok(Step::Waiting("no GPU reading".into()));
+        };
+        let holds = self.limit.holds(busy);
+        let mut loads = used.iter().map(|(gpu, _)| &gpu.load);
+        let held = match loads.any(|load| matches!(load, Load::Percent(_))) {
+            true => self.held.note_at(holds, span, self.need),
+            false => self.held.note(holds, span, self.need),
+        };
+        if !held {
+            return Ok(Step::Waiting(format!("{} at {}", gpu.name, pct(busy))));
+        }
+        Ok(Step::Met(Outcome {
+            summary: format!(
+                "{} is at {}, {}{}",
+                gpu.name,
+                pct(busy),
+                self.limit,
+                for_text(self.need)
+            ),
+            detail: json!({ "gpu": gpu.name, "percent": busy }),
+            ..Outcome::default()
+        }))
+    }
+}
+
 /// Available space on the disk holding a path, below or above a share of the disk or a size.
 pub struct Disk {
     pub path: String,
@@ -1160,6 +1251,90 @@ mod tests {
             None,
         );
         assert!(matches!(ended, Ended::TimedOut(s) if s == "available memory at 4.0 GiB (25.0%)"));
+    }
+
+    /// A check that finds an integrated GPU 3% busy and another one `busy`% busy.
+    fn gpus_at(busy: f64) -> Option<Snapshot> {
+        let gpu = |name: &str, percent| crate::stats::Gpu {
+            name: name.to_string(),
+            load: crate::stats::Load::Percent(percent),
+            memory: None,
+        };
+        Some(Snapshot {
+            gpus: Some(vec![gpu("Intel UHD", 3.0), gpu("GeForce RTX", busy)]),
+            ..Snapshot::default()
+        })
+    }
+
+    #[test]
+    fn a_gpu_wait_is_about_the_busiest_gpu_or_the_one_named() {
+        let wait = |above, limit, name: Option<&str>| {
+            let need = Duration::from_secs(2);
+            let mut gpu = Gpu::new(above, limit, name.map(str::to_string), need).unwrap();
+            let busy = [90.0, 80.0, 5.0, 60.0, 5.0, 4.0, 4.0];
+            let mut script = Script::new(busy.map(gpus_at));
+            let (ended, waited) = drive(&mut gpu, &Guards::default(), &mut script, None, None);
+            (met(ended).summary, waited.as_secs())
+        };
+        assert_eq!(
+            wait(false, 10.0, None),
+            ("GeForce RTX is at 4.0%, below 10% for 2s".into(), 6)
+        );
+        assert_eq!(
+            wait(false, 10.0, Some("(?i)intel")),
+            ("Intel UHD is at 3.0%, below 10% for 2s".into(), 3)
+        );
+        assert_eq!(
+            wait(true, 1.0, None),
+            ("GeForce RTX is at 60.0%, above 1% for 2s".into(), 3)
+        );
+        assert!(Gpu::new(true, 1.0, Some("(".into()), Duration::ZERO).is_err());
+    }
+
+    #[test]
+    fn a_gpu_that_was_not_read_may_be_busy() {
+        // Two idle GPUs, the second of which cannot be read at the third check.
+        let idle = |second: i64, count: usize| {
+            let gpu = |second| crate::stats::Gpu {
+                name: "Arc".to_string(),
+                load: Load::Engines(vec![(0, second)]),
+                memory: None,
+            };
+            Some(Snapshot {
+                gpus: Some(vec![gpu(second); count]),
+                ..Snapshot::default()
+            })
+        };
+        let checks = [2, 2, 1, 2, 2, 2, 2].into_iter().zip(1..);
+        let mut script = Script::new(checks.map(|(count, second)| idle(second, count)));
+        let mut gpu = Gpu::new(false, 10.0, None, Duration::from_secs(2)).unwrap();
+        let (ended, waited) = drive(&mut gpu, &Guards::default(), &mut script, None, None);
+        assert_eq!(met(ended).summary, "Arc is at 0.0%, below 10% for 2s");
+        assert_eq!(waited.as_secs(), 5);
+    }
+
+    #[test]
+    fn a_gpu_wait_fails_where_no_gpu_can_be_read() {
+        let failure = |name: Option<&str>, gpus: Option<Snapshot>| {
+            let name = name.map(str::to_string);
+            let mut gpu = Gpu::new(false, 10.0, name, Duration::ZERO).unwrap();
+            let start = Span {
+                from: Duration::ZERO,
+                to: Duration::ZERO,
+            };
+            let step = gpu.step(None, &gpus.unwrap(), start);
+            step.err().unwrap().to_string()
+        };
+        let none = Snapshot {
+            gpus: Some(Vec::new()),
+            ..Snapshot::default()
+        };
+        assert!(failure(None, Some(none)).contains("no GPU whose use can be read"));
+        assert!(failure(None, Some(Snapshot::default())).contains("may be older"));
+        assert_eq!(
+            failure(Some("Radeon"), gpus_at(1.0)),
+            "No GPU matches, only Intel UHD and GeForce RTX here"
+        );
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 use anyhow::{Context, Result};
 
-use crate::stats::{CpuTime, Memory};
+use crate::stats::{CpuTime, Gpu, Load, Memory};
 
 /// Per-CPU time from /proc/stat. The fields are user, nice, system, idle, iowait, irq, softirq,
 /// and steal, and guest time is already counted in user.
@@ -77,6 +77,60 @@ pub fn procargs2(buf: &[u8]) -> Option<String> {
     (!args.is_empty()).then(|| args.join(" "))
 }
 
+/// The time each queue of a Raspberry Pi's GPU has been busy, with the time now, from the v3d
+/// driver's gpu_stats. Its columns are the queue, the time now, the jobs, and the time spent on them.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn v3d_stats(text: &str) -> Vec<(i64, i64)> {
+    let queue = |line: &str| {
+        let mut fields = line.split_whitespace().skip(1);
+        let now = fields.next()?.parse().ok()?;
+        Some((fields.nth(1)?.parse().ok()?, now))
+    };
+    text.lines().filter_map(queue).collect()
+}
+
+/// The milliseconds something has been awake, given the time now and the time it has slept. The time
+/// slept starts over after 32 bits, which leaves no jump in what is kept to 32 bits here.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn awake_ms(now: i64, asleep: i64) -> i64 {
+    (now - asleep).rem_euclid(1 << 32)
+}
+
+/// The GPUs nvidia-smi lists as `name, percent busy, MiB used, MiB in all`, without those that do
+/// not say how busy they are.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn nvidia_smi(text: &str) -> Vec<Gpu> {
+    let gpu = |line: &str| {
+        let mut fields = line.rsplitn(4, ',').map(str::trim);
+        let mib = |field: Option<&str>| Some(field?.parse::<u64>().ok()? << 20);
+        let (total, used) = (mib(fields.next()), mib(fields.next()));
+        let percent = fields.next()?.parse().ok()?;
+        Some(Gpu {
+            name: fields.next()?.to_string(),
+            load: Load::Percent(percent),
+            memory: total.zip(used).map(|(total, used)| Memory {
+                total,
+                available: total.saturating_sub(used),
+            }),
+        })
+    };
+    text.lines().filter_map(gpu).collect()
+}
+
+/// A device's name from pci.ids, given its IDs as four hexadecimal digits. A name in brackets is the
+/// one it is sold under, as in `Alder Lake-S GT1 [UHD Graphics 770]`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn pci_name(ids: &str, vendor: &str, device: &str) -> Option<String> {
+    let mut lines = ids.lines().skip_while(|line| !line.starts_with(vendor));
+    lines.next()?;
+    let mut devices = lines.take_while(|line| line.starts_with(['\t', '#']));
+    let line = devices.find_map(|line| line.strip_prefix('\t')?.strip_prefix(device))?;
+    let sold_as = line
+        .split_once('[')
+        .and_then(|(_, rest)| rest.split_once(']'));
+    Some(sold_as.map_or(line, |(name, _)| name).trim().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,6 +176,46 @@ mod tests {
         let text = "4242 (my (odd) prog) S 17 4242 4242 0 -1 4194560";
         assert_eq!(pid_stat(text), Some(("my (odd) prog".to_string(), 'S', 17)));
         assert_eq!(pid_stat("garbage"), None);
+    }
+
+    #[test]
+    fn v3d_stats_give_the_time_each_queue_was_busy() {
+        let text = "queue\ttimestamp\tjobs\truntime\nbin\t1000\t3\t250\nrender\t1000\t9\t900\n";
+        assert_eq!(v3d_stats(text), [(250, 1000), (900, 1000)]);
+    }
+
+    #[test]
+    fn time_awake_does_not_jump_when_the_time_asleep_starts_over() {
+        let now = (1 << 32) + 5_000;
+        let before = awake_ms(now, (1 << 32) - 6);
+        assert_eq!(before, 5_006);
+        // Awake for 200 of the next 1000 ms.
+        assert_eq!(awake_ms(now + 1000, 794), before + 200);
+    }
+
+    #[test]
+    fn nvidia_smi_lists_gpus_that_say_how_busy_they_are() {
+        let text =
+            "NVIDIA GeForce RTX 4070, 7, 629, 12282\nQuadro, [N/A], 1, 2\nTesla, 50, [N/A], 8\n";
+        let gpus = nvidia_smi(text);
+        assert_eq!(gpus.len(), 2);
+        assert_eq!(gpus[0].name, "NVIDIA GeForce RTX 4070");
+        assert_eq!(gpus[0].load, Load::Percent(7.0));
+        assert_eq!(gpus[0].memory.unwrap().total, 12282 << 20);
+        assert_eq!(gpus[0].memory.unwrap().used(), 629 << 20);
+        assert_eq!((gpus[1].name.as_str(), gpus[1].memory), ("Tesla", None));
+    }
+
+    #[test]
+    fn pci_names_are_the_ones_devices_are_sold_under() {
+        let ids = "# comment\n1002  AMD\n\t4680  Other\n8086  Intel Corporation\n\t0007  82379AB\n\
+                   \t4680  Alder Lake-S GT1 [UHD Graphics 770]\n\t\t1043 8694  Board\n\
+                   \t9a49  Iris Xe Graphics\n8087  Intel Corp.\n\t9999  Hub\n";
+        let name = |device| pci_name(ids, "8086", device);
+        assert_eq!(name("4680").as_deref(), Some("UHD Graphics 770"));
+        assert_eq!(name("9a49").as_deref(), Some("Iris Xe Graphics"));
+        assert_eq!(name("9999"), None);
+        assert_eq!(pci_name(ids, "ffff", "4680"), None);
     }
 
     #[test]

@@ -1,7 +1,7 @@
-//! Counters and processes on macOS, from Mach host statistics, sysctl, and libproc.
+//! Counters and processes on macOS, from Mach host statistics, sysctl, IOKit, and libproc.
 
 use anyhow::{Context, Result, bail};
-use std::ffi::{CStr, CString};
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::mem::{size_of, zeroed};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use super::ProcInfo;
-use crate::stats::{Core, Counters, CpuTime, Kind, Memory, Space};
+use crate::stats::{Core, Counters, CpuTime, Gpu, Kind, Load, Memory, Space};
 
 unsafe extern "C" {
     fn mach_host_self() -> libc::mach_port_t;
@@ -141,6 +141,243 @@ fn memory() -> Result<Memory> {
         total,
         available: total.saturating_sub(used),
     })
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFRelease(value: *const c_void);
+    fn CFGetTypeID(value: *const c_void) -> usize;
+    fn CFDictionaryGetTypeID() -> usize;
+    fn CFNumberGetTypeID() -> usize;
+    fn CFStringGetTypeID() -> usize;
+    fn CFArrayGetCount(array: *const c_void) -> isize;
+    fn CFArrayGetValueAtIndex(array: *const c_void, index: isize) -> *const c_void;
+    fn CFDictionaryGetValue(dictionary: *const c_void, key: *const c_void) -> *const c_void;
+    fn CFNumberGetValue(number: *const c_void, kind: isize, value: *mut c_void) -> u8;
+    fn CFStringCreateWithCString(
+        allocator: *const c_void,
+        text: *const c_char,
+        encoding: u32,
+    ) -> *const c_void;
+    fn CFStringGetCString(
+        string: *const c_void,
+        buffer: *mut c_char,
+        size: isize,
+        encoding: u32,
+    ) -> u8;
+}
+
+type CopyChannels =
+    unsafe extern "C" fn(*const c_void, *const c_void, u64, u64, u64) -> *const c_void;
+type Subscribe = unsafe extern "C" fn(
+    *const c_void,
+    *const c_void,
+    *mut *const c_void,
+    u64,
+    *const c_void,
+) -> *const c_void;
+type Sample = unsafe extern "C" fn(*const c_void, *const c_void, *const c_void) -> *const c_void;
+type NameOf = unsafe extern "C" fn(*const c_void) -> *const c_void;
+type CountStates = unsafe extern "C" fn(*const c_void) -> i32;
+type NameState = unsafe extern "C" fn(*const c_void, i32) -> *const c_void;
+type TimeIn = unsafe extern "C" fn(*const c_void, i32) -> i64;
+
+/// The kernel's count of the time the GPU has spent in each power state. It comes from a private
+/// library, so nothing here fails when a macOS lacks it.
+struct PowerStates {
+    subscription: Owned,
+    channels: Owned,
+    sample: Sample,
+    name: NameOf,
+    count: CountStates,
+    state: NameState,
+    time: TimeIn,
+}
+
+impl PowerStates {
+    fn open() -> Option<PowerStates> {
+        let library =
+            unsafe { libc::dlopen(c"/usr/lib/libIOReport.dylib".as_ptr(), libc::RTLD_LAZY) };
+        if library.is_null() {
+            return None;
+        }
+        let find = |name: &CStr| {
+            let found = unsafe { libc::dlsym(library, name.as_ptr()) };
+            (!found.is_null()).then_some(found)
+        };
+        let copy = find(c"IOReportCopyChannelsInGroup")?;
+        let subscribe = find(c"IOReportCreateSubscription")?;
+        let (group, kind) = (
+            Owned::text(c"GPU Stats")?,
+            Owned::text(c"GPU Performance States")?,
+        );
+        let mut channels = std::ptr::null();
+        let subscription = unsafe {
+            let copy = std::mem::transmute::<*mut c_void, CopyChannels>(copy);
+            let subscribe = std::mem::transmute::<*mut c_void, Subscribe>(subscribe);
+            let wanted = Owned::new(copy(group.0, kind.0, 0, 0, 0))?;
+            Owned::new(subscribe(
+                std::ptr::null(),
+                wanted.0,
+                &mut channels,
+                0,
+                std::ptr::null(),
+            ))?
+        };
+        unsafe {
+            Some(PowerStates {
+                subscription,
+                channels: Owned::new(channels)?,
+                sample: std::mem::transmute::<*mut c_void, Sample>(find(c"IOReportCreateSamples")?),
+                name: std::mem::transmute::<*mut c_void, NameOf>(find(
+                    c"IOReportChannelGetChannelName",
+                )?),
+                count: std::mem::transmute::<*mut c_void, CountStates>(find(
+                    c"IOReportStateGetCount",
+                )?),
+                state: std::mem::transmute::<*mut c_void, NameState>(find(
+                    c"IOReportStateGetNameForIndex",
+                )?),
+                time: std::mem::transmute::<*mut c_void, TimeIn>(find(
+                    c"IOReportStateGetResidency",
+                )?),
+            })
+        }
+    }
+
+    /// The time the GPU has been awake, with the time in every state together.
+    fn awake(&self) -> Option<(i64, i64)> {
+        let key = Owned::text(c"IOReportChannels")?;
+        unsafe {
+            let sample = (self.sample)(self.subscription.0, self.channels.0, std::ptr::null());
+            let sample = Owned::new(sample)?;
+            let channels = CFDictionaryGetValue(sample.0, key.0);
+            if channels.is_null() {
+                return None;
+            }
+            let channel = (0..CFArrayGetCount(channels))
+                .map(|index| CFArrayGetValueAtIndex(channels, index))
+                .find(|&channel| text((self.name)(channel)).as_deref() == Some("GPUPH"))?;
+            let (mut awake, mut all) = (0, 0);
+            for index in 0..(self.count)(channel) {
+                let time = (self.time)(channel, index);
+                all += time;
+                let state = text((self.state)(channel, index));
+                if !matches!(state.as_deref(), Some("OFF" | "IDLE" | "DOWN")) {
+                    awake += time;
+                }
+            }
+            (all > 0).then_some((awake, all))
+        }
+    }
+}
+
+thread_local! {
+    static POWER_STATES: Option<PowerStates> = PowerStates::open();
+}
+
+#[link(name = "IOKit", kind = "framework")]
+unsafe extern "C" {
+    fn IOServiceMatching(class: *const c_char) -> *mut c_void;
+    fn IOServiceGetMatchingServices(port: u32, matching: *mut c_void, found: *mut u32) -> i32;
+    fn IOIteratorNext(iterator: u32) -> u32;
+    fn IOObjectRelease(object: u32) -> i32;
+    fn IORegistryEntryCreateCFProperty(
+        entry: u32,
+        key: *const c_void,
+        allocator: *const c_void,
+        options: u32,
+    ) -> *const c_void;
+}
+
+const UTF8: u32 = 0x0800_0100;
+const CF_NUMBER_DOUBLE: isize = 13;
+
+/// A Core Foundation value this process owns, released when it is dropped.
+struct Owned(*const c_void);
+
+impl Owned {
+    fn new(value: *const c_void) -> Option<Owned> {
+        (!value.is_null()).then(|| Owned(value))
+    }
+
+    fn text(text: &CStr) -> Option<Owned> {
+        Owned::new(unsafe { CFStringCreateWithCString(std::ptr::null(), text.as_ptr(), UTF8) })
+    }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        unsafe { CFRelease(self.0) };
+    }
+}
+
+/// A Core Foundation string, if that is what `value` is.
+fn text(value: *const c_void) -> Option<String> {
+    let mut buffer = [0 as c_char; 256];
+    let read = unsafe {
+        !value.is_null()
+            && CFGetTypeID(value) == CFStringGetTypeID()
+            && CFStringGetCString(value, buffer.as_mut_ptr(), buffer.len() as isize, UTF8) != 0
+    };
+    read.then(|| c_chars(&buffer))
+}
+
+/// Every GPU, which on Apple silicon shares the machine's memory.
+pub fn gpus(_: Duration) -> Vec<Gpu> {
+    let mut found = 0;
+    let status = unsafe {
+        let matching = IOServiceMatching(c"IOAccelerator".as_ptr());
+        IOServiceGetMatchingServices(0, matching, &mut found)
+    };
+    if status != libc::KERN_SUCCESS {
+        return Vec::new();
+    }
+    let mut gpus = Vec::new();
+    loop {
+        let service = unsafe { IOIteratorNext(found) };
+        if service == 0 {
+            break;
+        }
+        gpus.extend(accelerator(service));
+        unsafe { IOObjectRelease(service) };
+    }
+    unsafe { IOObjectRelease(found) };
+    gpus
+}
+
+fn accelerator(service: u32) -> Option<Gpu> {
+    let property = |name: &CStr| {
+        let key = Owned::text(name)?;
+        Owned::new(unsafe { IORegistryEntryCreateCFProperty(service, key.0, std::ptr::null(), 0) })
+    };
+    let awake = POWER_STATES.with(|states| states.as_ref()?.awake());
+    let load = match awake {
+        Some(time) => Load::Engines(vec![time]),
+        // It covers the time since any program last read it, so reading it disturbs the others.
+        None => Load::Percent(utilization(&property(c"PerformanceStatistics")?)?),
+    };
+    let name = property(c"model").and_then(|model| text(model.0));
+    Some(Gpu {
+        name: name.unwrap_or_else(|| "GPU".to_string()),
+        load,
+        memory: None,
+    })
+}
+
+fn utilization(statistics: &Owned) -> Option<f64> {
+    let key = Owned::text(c"Device Utilization %")?;
+    let mut percent = 0f64;
+    unsafe {
+        if CFGetTypeID(statistics.0) != CFDictionaryGetTypeID() {
+            return None;
+        }
+        let value = CFDictionaryGetValue(statistics.0, key.0);
+        let read = !value.is_null()
+            && CFGetTypeID(value) == CFNumberGetTypeID()
+            && CFNumberGetValue(value, CF_NUMBER_DOUBLE, (&raw mut percent).cast()) != 0;
+        read.then_some(percent)
+    }
 }
 
 /// The BSD info of a process, which carries its parent, name, and state.
@@ -340,5 +577,15 @@ impl PidWatch {
 impl Drop for PidWatch {
     fn drop(&mut self) {
         unsafe { libc::close(self.kq) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_core_foundation_value_is_none() {
+        assert!(Owned::new(std::ptr::null()).is_none());
     }
 }

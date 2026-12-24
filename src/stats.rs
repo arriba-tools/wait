@@ -1,5 +1,5 @@
 //! The counters the CPU and memory waits compare against: CPU time per logical CPU, the cores
-//! those CPUs belong to, and memory. Also the space on a disk, for the disk wait.
+//! those CPUs belong to, and memory. Also GPUs, and the space on a disk, for the waits on those.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -46,6 +46,61 @@ impl Memory {
 pub struct Space {
     pub total: u64,
     pub available: u64,
+}
+
+/// What a GPU's driver says of how busy it is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Load {
+    /// The percentage of the last moment it was busy, over a time the driver chooses.
+    Percent(f64),
+    /// The time each of its engines has been busy, with the time now on the same clock. Only their
+    /// changes mean anything, since NVIDIA's driver on Windows can count from below zero.
+    Engines(Vec<(i64, i64)>),
+}
+
+/// One reading of a GPU.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Gpu {
+    pub name: String,
+    pub load: Load,
+    /// Memory of its own, or none when it shares the machine's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<Memory>,
+}
+
+impl Gpu {
+    /// The percentage of the time since the reading `before` it was busy. Engines work side by side,
+    /// so the busiest one counts.
+    fn busy(&self, before: Option<&Gpu>) -> Option<f64> {
+        let now = match &self.load {
+            Load::Percent(percent) => return Some(*percent),
+            Load::Engines(engines) => engines,
+        };
+        let Load::Engines(then) = &before?.load else {
+            return None;
+        };
+        // One that could not be read shifts those after it.
+        if now.len() != then.len() {
+            return None;
+        }
+        let shares = now.iter().zip(then).map(|(now, then)| {
+            let change = |now: i64, then: i64| u64::try_from(now.saturating_sub(then)).unwrap_or(0);
+            crate::units::share(change(now.0, then.0), change(now.1, then.1)).min(100.0)
+        });
+        shares.max_by(f64::total_cmp)
+    }
+}
+
+/// How busy each GPU was between two readings, without those that cannot be compared. Only its place
+/// in the list tells a GPU from another of the same name, so no counters are once one comes or goes.
+pub fn gpu_use<'a>(before: &[Gpu], after: &'a [Gpu]) -> Vec<(&'a Gpu, f64)> {
+    let used = after.iter().enumerate().filter_map(|(index, gpu)| {
+        let same = before.get(index);
+        let same = same.filter(|then| before.len() == after.len() && then.name == gpu.name);
+        Some((gpu, gpu.busy(same)?))
+    });
+    used.collect()
 }
 
 /// One reading of every counter.
@@ -155,6 +210,40 @@ mod tests {
         assert_eq!(usage.all(), usage.over(&[0, 1, 2]));
         assert_eq!(usage.busiest(), Some((1, 100.0)));
         assert_eq!(before.memory.used(), 75);
+    }
+
+    #[test]
+    fn a_gpu_is_as_busy_as_its_busiest_engine() {
+        let gpu = |name: &str, load| Gpu {
+            name: name.to_string(),
+            load,
+            memory: None,
+        };
+        let before = [
+            gpu("a", Load::Engines(vec![(100, 1000), (-50, 1000)])),
+            gpu("b", Load::Percent(1.0)),
+            gpu("c", Load::Engines(vec![(0, 0)])),
+        ];
+        let after = [
+            gpu("a", Load::Engines(vec![(110, 1100), (25, 1100)])),
+            gpu("b", Load::Percent(40.0)),
+            gpu("another", Load::Engines(vec![(5, 10)])),
+        ];
+        let used: Vec<(&str, f64)> = gpu_use(&before, &after)
+            .into_iter()
+            .map(|(gpu, busy)| (gpu.name.as_str(), busy))
+            .collect();
+        assert_eq!(used, [("a", 75.0), ("b", 40.0)]);
+        // Only a percentage needs no earlier reading.
+        assert_eq!(gpu_use(&[], &after).len(), 1);
+        let twins = [
+            gpu("twin", Load::Engines(vec![(900, 1000)])),
+            gpu("twin", Load::Engines(vec![(100, 1000)])),
+        ];
+        let one_left = [gpu("twin", Load::Engines(vec![(200, 1100)]))];
+        assert!(gpu_use(&twins, &one_left).is_empty());
+        let one_engine_more = [gpu("twin", Load::Engines(vec![(0, 1100), (200, 1100)]))];
+        assert!(gpu_use(&one_left, &one_engine_more).is_empty());
     }
 
     #[test]

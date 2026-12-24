@@ -1,8 +1,9 @@
-//! What each operating system reports: CPU time, cores, memory, and processes.
+//! What each operating system reports: CPU time, cores, memory, GPUs, and processes.
 //!
 //! Each backend offers the same calls:
 //!
 //! - `counters()`, a reading of every CPU's time, the cores, and memory
+//! - `gpus(limit)`, every GPU whose use this user can read, with `limit` for a program it may run
 //! - `processes(full)`, every process with its parent and name, and its command line when `full`
 //! - `alive(pid)`, whether a process is still running
 //! - `disk(path)`, the size of the disk holding a path and the space left on it

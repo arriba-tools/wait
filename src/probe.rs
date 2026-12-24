@@ -15,7 +15,7 @@ use crate::docker::{self, ContainerState};
 use crate::exec::{CannotRun, run_with_limit};
 use crate::http::{self, Answer, HttpQuery};
 use crate::os;
-use crate::stats::{Counters, Space};
+use crate::stats::{Counters, Gpu, Space};
 
 /// Processes whose name, or whole command line with `full`, matches a regular expression.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -47,6 +47,8 @@ pub struct LogQuery {
 pub struct Probes {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub counters: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gpus: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pids: Vec<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -164,6 +166,9 @@ const KEEP: usize = 10;
 pub struct Snapshot {
     #[serde(default)]
     pub counters: Option<Counters>,
+    /// The GPUs whose use can be read. A wait-arriba from before the gpu wait leaves this out.
+    #[serde(default)]
+    pub gpus: Option<Vec<Gpu>>,
     /// The asked-about PIDs still running.
     #[serde(default)]
     pub alive: Vec<u32>,
@@ -244,9 +249,11 @@ pub fn take(probes: &Probes) -> Result<Snapshot> {
     let log = probes.log.as_ref().map(read_log).transpose()?;
     let http = probes.http.as_ref();
     let http = http.map(|query| http::ask(query, probes.command_limit()));
+    let gpus = probes.gpus.then(|| os::gpus(probes.command_limit()));
     let counters = probes.counters.then(os::counters).transpose()?;
     Ok(Snapshot {
         counters,
+        gpus,
         alive,
         procs,
         units,
@@ -280,7 +287,7 @@ fn is_waiter(proc: &os::ProcInfo) -> bool {
 
 /// A command line that calls wait-arriba. The subcommand after the name tells a call from a path such
 /// as /src/wait-arriba/bench.py.
-const CALL: &str = r#"wait-arriba(\.exe)?['"]?\s+(--json\s+)?['"]?(log|file|pid|proc|unit|docker|http|cores|idle|cpu|mem|disk)['"]?\s"#;
+const CALL: &str = r#"wait-arriba(\.exe)?['"]?\s+(--json\s+)?['"]?(log|file|pid|proc|unit|docker|http|cores|idle|cpu|mem|gpu|disk)['"]?\s"#;
 
 /// The processes that match only because of a wait: `me` and its ancestors, every other
 /// wait-arriba, and the shells whose command lines hold the wait.

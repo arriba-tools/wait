@@ -1,6 +1,6 @@
 ---
 name: wait-arriba
-description: Wait for log lines, files, processes, systemd units, Docker containers, URLs, idle cores, an idle machine, or CPU, memory, and disk space thresholds, here or on another machine, with the wait-arriba CLI. Use it instead of a sleep loop, an until loop, or a sleep followed by another check whenever a task has to wait for something.
+description: Wait for log lines, files, processes, systemd units, Docker containers, URLs, idle cores, an idle machine, or CPU, GPU, memory, and disk space thresholds, here or on another machine, with the wait-arriba CLI. Use it instead of a sleep loop, an until loop, or a sleep followed by another check whenever a task has to wait for something.
 ---
 
 # wait-arriba
@@ -131,10 +131,12 @@ wait-arriba cores --cpus 2 --timeout 1h
 wait-arriba cpu --below 20% --for 30s --timeout 1h
 wait-arriba mem --available-above 8GiB --for 1m --timeout 1h
 wait-arriba mem --used-below 50% --timeout 1h
+wait-arriba gpu --below 10% --for 30s --timeout 2h -- ./render
+wait-arriba gpu --above 50% --name RTX --timeout 10m
 ```
 
 - `print` shows the numbers these waits compare against: each core's CPUs and how busy each one
-  was over a second, total CPU use, and memory. Read it before picking thresholds.
+  was over a second, total CPU use, memory, and GPUs. Read it before picking thresholds.
 - `idle` waits for every CPU to stay below `--below`, 10% unless set, for `--for`, 10 s unless set.
 - `cores` waits for physical cores whose every CPU, hyperthreads included, stays idle. It names
   them, and fills `{cpus}` (as `2,6`) and `{mask}` (as `0x44`) into the command after `--`.
@@ -143,6 +145,8 @@ wait-arriba mem --used-below 50% --timeout 1h
 - `cpu` measures every CPU together, or those in `--cpus`, where 100% means all of them busy.
 - `mem` takes one of `--used-below`, `--used-above`, `--available-below`, or `--available-above`,
   as a share such as `50%` or a size such as `8GiB`.
+- `gpu` measures the busiest GPU, or the busiest whose name matches `--name`. It fails at once where
+  no GPU can be read. Apple's GPUs, and Intel's on Linux, count as busy whenever they are awake.
 - A busy check during `--for` starts the count again, so a short burst is never averaged away.
 
 ## Disk Space

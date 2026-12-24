@@ -363,6 +363,10 @@ fn print_reports_cpu_and_memory() {
     let busy = doc["cpu"]["busy_percent"].as_f64().unwrap();
     assert!((0.0..=100.0).contains(&busy));
     assert!(doc["memory"]["total"].as_u64().unwrap() > 0);
+    for gpu in doc["gpus"].as_array().unwrap() {
+        let busy = gpu["busy_percent"].as_f64().unwrap();
+        assert!((0.0..=100.0).contains(&busy), "{gpu}");
+    }
     assert_eq!(
         doc["cpu"]["cores"].as_u64().unwrap() as usize,
         doc["cores"].as_array().unwrap().len()

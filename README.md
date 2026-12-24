@@ -17,7 +17,7 @@ wait-arriba idle --on build-box --for 1m --timeout 6h
 
 - [Install](#install)
 - [Commands](#commands): [log](#log), [file](#file), [pid](#pid), [proc](#proc), [unit](#unit),
-  [docker](#docker), [http](#http), [idle](#idle), [cores](#cores), [cpu](#cpu), [mem](#mem),
+  [docker](#docker), [http](#http), [idle](#idle), [cores](#cores), [cpu](#cpu), [mem](#mem), [gpu](#gpu),
   [disk](#disk), [print](#print), [upgrade](#upgrade)
 - [Options for every wait](#options-for-every-wait)
 - [Running a command after the wait](#running-a-command-after-the-wait)
@@ -50,11 +50,12 @@ cargo install --git https://github.com/arriba-tools/wait
 | [`cores`](#cores) | Some physical cores are idle |
 | [`cpu`](#cpu) | CPU use goes above or below a share |
 | [`mem`](#mem) | Memory goes above or below an amount |
+| [`gpu`](#gpu) | GPU use goes above or below a share |
 | [`disk`](#disk) | Disk space goes above or below an amount |
 
 | Command | Does |
 |---------|------|
-| [`print`](#print) | Prints the CPU and memory numbers the waits compare against |
+| [`print`](#print) | Prints the CPU, memory, and GPU numbers the waits compare against |
 | [`upgrade`](#upgrade) | Installs the latest release |
 
 Every wait takes the [same options](#options-for-every-wait), such as `--timeout` and `--on`, and can
@@ -262,6 +263,27 @@ An amount is a share, as `50%`, or a size, as `8GiB`. Start a large job once the
 wait-arriba mem --available-above 16GiB --for 30s --timeout 1h -- ./big-job
 ```
 
+### gpu
+
+```
+wait-arriba gpu <--below <PERCENT> | --above <PERCENT>> [OPTIONS]
+```
+
+| Option | Does |
+|--------|------|
+| `--below <PERCENT>` | Waits for the use of every GPU below this share |
+| `--above <PERCENT>` | Waits for the use of any GPU above it |
+| `--name <PATTERN>` | Measures only GPUs whose name matches, as in `RTX` |
+| `--for <DURATION>` | How long GPU use must stay there, 10 s by default |
+
+Start a render once the GPU is free:
+
+```
+wait-arriba gpu --below 10% --for 30s --timeout 2h -- ./render
+```
+
+The wait fails at once on a machine with no GPU it [can read](#gpus).
+
 ### disk
 
 ```
@@ -282,18 +304,23 @@ wait-arriba disk /data --available-below 20GiB --while-pid 4242 --timeout 24h --
 
 ### print
 
-Prints the CPU and memory numbers the waits compare against, and exits.
+Prints the CPU, memory, and GPU numbers the waits compare against, and exits.
 
 ```
 $ wait-arriba print
 CPU     72.7% busy over 1s, 10 CPUs in 10 cores
 Memory  26.4 GiB used of 32.0 GiB (82.6%), 5.6 GiB available
+GPU     84.0% busy, Apple M5
 
 Core  CPUs  Kind         Busy
 0     0     efficiency   100%
 ...
 9     9     performance  9%
 ```
+
+`--json` lists each GPU under `gpus` with its `name`, `busy_percent`, and `memory`, which is `null`
+for one that shares the machine's memory. `gpus` is empty when none can be read, and `null` when the
+`--on` machine has a wait-arriba too old to say.
 
 ### upgrade
 
@@ -377,12 +404,27 @@ export WAIT_ARRIBA_REMOTE='ssh -p 2222 {host} .cargo/bin/wait-arriba'
 | CPU time | `/proc/stat` | `host_processor_info` | `NtQuerySystemInformation` |
 | Cores | `thread_siblings_list`, and `cpu_core` or `cpu_capacity` for kinds | `hw.perflevel` counts | `GetLogicalProcessorInformationEx` |
 | Available memory | `MemAvailable` | Total less app, wired, and compressed memory, as Activity Monitor counts it | `GlobalMemoryStatusEx` |
+| GPU use | [By driver](#gpus) | Time awake, or IOKit's `Device Utilization %` on Intel Macs | `D3DKMTQueryStatistics`, for the busiest engine |
 | Disk space | `statvfs` | `statfs` | `GetDiskFreeSpaceExW` |
 | Processes | `/proc` | `libproc`, and `KERN_PROCARGS2` for command lines | Toolhelp, and the process's command line |
 | Process exit | pidfd | kqueue | Process handle |
 
 Intel Macs do not say which CPUs share a core, so each counts as its own. On Windows machines with
 more than 64 CPUs, only the first processor group is read.
+
+### GPUs
+
+None of these needs special rights.
+
+| GPU on Linux | Read from | Busy means |
+|--------------|-----------|------------|
+| AMD | `gpu_busy_percent` | At work |
+| Intel, with the `i915` driver | `rc6_residency_ms` | Awake, since only root can read its engines |
+| NVIDIA | `nvidia-smi` | At work |
+| Raspberry Pi 4 and 5 | `gpu_stats` | Its busiest queue is at work |
+
+On Windows and macOS, every GPU with a driver is read. A GPU measured by the time it is awake may show
+more use than its work alone takes, since drawing a desktop wakes it often.
 
 If all you need is to wait for PIDs, sleep, or run a command under a time limit that stops its
 whole process tree, [standby](https://github.com/epistates/standby) does those three well.
@@ -421,7 +463,7 @@ Add this line to `~/.claude/CLAUDE.md` so Claude Code reaches for `wait-arriba` 
 sleep loop:
 
 ```
-* Use `wait-arriba` whenever a task waits for something, such as a log line, a file, a process or systemd unit ending, a Docker container, a URL, an idle core or machine, or a CPU, memory, or disk space threshold, here or on another machine, rather than a sleep loop. Run `wait-arriba --skill` for a guide to the commands.
+* Use `wait-arriba` whenever a task waits for something, such as a log line, a file, a process or systemd unit ending, a Docker container, a URL, an idle core or machine, or a CPU, GPU, memory, or disk space threshold, here or on another machine, rather than a sleep loop. Run `wait-arriba --skill` for a guide to the commands.
 ```
 
 ## Development
