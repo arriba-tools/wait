@@ -13,7 +13,9 @@ in a later turn. This guide is written for AI agents and describes the version t
 
 - Use `wait-arriba` rather than a sleep loop or repeated checks. Each check sends your whole
   context again.
-- Run a wait that may outlast your shell tool's limit as a background task.
+- Run a wait that may outlast your shell tool's limit as one background task, not as a series of
+  short waits. You are woken when it ends, and so is a subagent.
+- Replace `sleep 120; tail run.log` with a wait for the line you expect in the log.
 - Pass `--timeout` to every wait, so a wait for something that never happens still ends.
 - When what you wait for comes from a process, add `--while-pid` or `--while-proc`, so a crash
   ends the wait at once rather than at the timeout.
