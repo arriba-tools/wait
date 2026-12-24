@@ -147,7 +147,8 @@ wait-arriba unit <UNIT> [OPTIONS]
 | `--system` | Reads the system's units rather than your own |
 
 - Linux only. Prints how the unit ended.
-- A transient unit that is gone counts as stopped.
+- A transient unit that is gone counts as stopped. One the journal has no record of is an error, since
+  its name is likely wrong.
 
 ### docker
 
