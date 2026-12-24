@@ -7,7 +7,7 @@ use crate::units::{self, Amount, Statuses};
 #[derive(Parser)]
 #[command(
     name = "wait-arriba",
-    about = "Wait for log lines, files, processes, Docker containers, URLs, idle cores, and CPU, memory, and disk space thresholds, here or on another machine",
+    about = "Wait for log lines, files, processes, Docker containers, URLs, idle cores, and CPU, GPU, memory, and disk space thresholds, here or on another machine",
     version,
     after_help = EXIT_STATUS
 )]
@@ -61,9 +61,11 @@ pub enum Command {
     Cpu(CpuArgs),
     /// Wait for memory use to cross a threshold and stay there
     Mem(MemArgs),
+    /// Wait for GPU use to cross a threshold and stay there
+    Gpu(GpuArgs),
     /// Wait for the available space on a disk to cross a threshold and stay there
     Disk(DiskArgs),
-    /// Print the CPU and memory numbers the waits compare against
+    /// Print the CPU, memory, and GPU numbers the waits compare against
     Print(PrintArgs),
     /// Replace wait-arriba with its latest release, then export the installed skills again
     Upgrade(UpgradeArgs),
@@ -362,6 +364,29 @@ pub struct MemArgs {
 }
 
 #[derive(Args)]
+#[command(group(ArgGroup::new("limit").required(true).args(["below", "above"])))]
+pub struct GpuArgs {
+    /// Wait for the use of every GPU below this share
+    #[arg(long, value_name = "PERCENT", value_parser = units::percent)]
+    pub below: Option<f64>,
+
+    /// Wait for the use of any GPU above this share
+    #[arg(long, value_name = "PERCENT", value_parser = units::percent)]
+    pub above: Option<f64>,
+
+    /// Measure only GPUs whose name matches this regular expression, as in RTX
+    #[arg(long, value_name = "PATTERN")]
+    pub name: Option<String>,
+
+    /// How long GPU use must stay there
+    #[arg(long = "for", value_name = "DURATION", default_value = "10s", value_parser = units::duration)]
+    pub hold: Duration,
+
+    #[command(flatten)]
+    pub common: Common,
+}
+
+#[derive(Args)]
 #[command(group(ArgGroup::new("limit").required(true).args(["available_below", "available_above"])))]
 pub struct DiskArgs {
     /// A path on the disk, such as its mount point or a folder on it
@@ -386,7 +411,7 @@ pub struct DiskArgs {
 
 #[derive(Args)]
 pub struct PrintArgs {
-    /// How long to measure CPU use over
+    /// How long to measure CPU and GPU use over
     #[arg(long, value_name = "DURATION", default_value = "1s", value_parser = units::duration)]
     pub interval: Duration,
 

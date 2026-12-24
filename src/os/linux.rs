@@ -7,12 +7,14 @@ use std::fs;
 use std::mem::zeroed;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use super::{ProcInfo, parse};
-use crate::stats::{Core, Counters, CpuTime, Kind, Space, group_cores};
+use crate::exec::run_with_limit;
+use crate::stats::{Core, Counters, CpuTime, Gpu, Kind, Load, Memory, Space, group_cores};
 use crate::units::cpu_list;
 
 pub fn counters() -> Result<Counters> {
@@ -69,6 +71,108 @@ fn kinds(online: &[usize]) -> BTreeMap<usize, Kind> {
         .zip(&capacities)
         .map(|(&cpu, &have)| (cpu, kind(have.is_none() || have == top)))
         .collect()
+}
+
+pub fn gpus(limit: Duration) -> Vec<Gpu> {
+    let entries = fs::read_dir("/sys/class/drm").into_iter().flatten();
+    let mut cards: Vec<(u32, PathBuf)> = entries
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            // The connectors of a card are listed beside it, as in card0-DP-1.
+            let number = path.file_name()?.to_str()?.strip_prefix("card")?;
+            Some((number.parse().ok()?, path))
+        })
+        .collect();
+    cards.sort();
+    let mut gpus: Vec<Gpu> = cards.iter().filter_map(|(_, path)| card(path)).collect();
+    if Path::new("/proc/driver/nvidia/version").exists() {
+        gpus.extend(nvidia(limit));
+    }
+    gpus
+}
+
+/// A GPU whose driver says how busy it is in /sys, as amdgpu, i915, and v3d do.
+fn card(path: &Path) -> Option<Gpu> {
+    let read = |file: &str| fs::read_to_string(path.join(file)).ok();
+    let number = |file: &str| read(file)?.trim().parse::<u64>().ok();
+    let load = if let Some(percent) = number("device/gpu_busy_percent") {
+        Load::Percent(percent as f64)
+    } else if let Some(stats) = read("device/gpu_stats") {
+        Load::Engines(parse::v3d_stats(&stats))
+    } else {
+        Load::Engines(awake(path))
+    };
+    if load == Load::Engines(Vec::new()) {
+        return None;
+    }
+    let total = number("device/mem_info_vram_total");
+    let used = number("device/mem_info_vram_used");
+    Some(Gpu {
+        name: card_name(path),
+        load,
+        memory: total.zip(used).map(|(total, used)| Memory {
+            total,
+            available: total.saturating_sub(used),
+        }),
+    })
+}
+
+/// The milliseconds each part of an Intel GPU has been awake, with the time now. Reading its engines
+/// takes special rights, but it sleeps as soon as it has nothing to do.
+fn awake(path: &Path) -> Vec<(i64, i64)> {
+    let mut parts: Vec<PathBuf> = fs::read_dir(path.join("gt"))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some(entry.ok()?.path().join("rc6_residency_ms")))
+        .collect();
+    parts.sort();
+    let part = |file: &PathBuf| {
+        let asleep: i64 = fs::read_to_string(file).ok()?.trim().parse().ok()?;
+        let mut now: libc::timespec = unsafe { zeroed() };
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+        let now = Duration::new(now.tv_sec as u64, now.tv_nsec as u32).as_millis() as i64;
+        Some((parse::awake_ms(now, asleep), now))
+    };
+    parts.iter().filter_map(part).collect()
+}
+
+fn card_name(path: &Path) -> String {
+    let id = |file: &str| {
+        let text = fs::read_to_string(path.join("device").join(file)).ok()?;
+        Some(text.trim().strip_prefix("0x")?.to_string())
+    };
+    let vendor = id("vendor");
+    let maker = match vendor.as_deref() {
+        Some("1002") => Some("AMD"),
+        Some("8086") => Some("Intel"),
+        _ => None,
+    };
+    let device = vendor.zip(id("device")).and_then(|(vendor, device)| {
+        ["/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids"]
+            .iter()
+            .find_map(|file| parse::pci_name(&fs::read_to_string(file).ok()?, &vendor, &device))
+    });
+    let driver = fs::read_link(path.join("device/driver")).ok();
+    let driver = driver.as_deref().and_then(Path::file_name);
+    match (maker, device) {
+        (Some(maker), Some(device)) => format!("{maker} {device}"),
+        (Some(maker), None) => format!("{maker} GPU"),
+        (None, Some(device)) => device,
+        (None, None) => format!("{} GPU", driver.unwrap_or_default().to_string_lossy()),
+    }
+}
+
+/// NVIDIA's driver tells only its own program how busy a GPU is.
+fn nvidia(limit: Duration) -> Vec<Gpu> {
+    let mut command = Command::new("nvidia-smi");
+    command.args([
+        "--query-gpu=name,utilization.gpu,memory.used,memory.total",
+        "--format=csv,noheader,nounits",
+    ]);
+    match run_with_limit(command, limit) {
+        Ok(output) => parse::nvidia_smi(&String::from_utf8_lossy(&output.stdout)),
+        Err(_) => Vec::new(),
+    }
 }
 
 pub fn processes(full: bool) -> Result<Vec<ProcInfo>> {

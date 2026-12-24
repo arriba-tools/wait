@@ -1,4 +1,5 @@
-//! Counters and processes on Windows, from the native system information calls and Toolhelp.
+//! Counters and processes on Windows, from the native system information calls, the graphics
+//! kernel, and Toolhelp.
 
 use anyhow::{Result, bail};
 use std::mem::{size_of, zeroed};
@@ -6,6 +7,15 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use windows_sys::Wdk::Graphics::Direct3D::{
+    D3DKMT_ADAPTERINFO, D3DKMT_ADAPTERREGISTRYINFO, D3DKMT_CLOSEADAPTER, D3DKMT_ENUMADAPTERS2,
+    D3DKMT_QUERYADAPTERINFO, D3DKMT_QUERYSTATISTICS, D3DKMT_QUERYSTATISTICS_ADAPTER,
+    D3DKMT_QUERYSTATISTICS_NODE, D3DKMT_QUERYSTATISTICS_QUERY_NODE,
+    D3DKMT_QUERYSTATISTICS_QUERY_SEGMENT, D3DKMT_QUERYSTATISTICS_RESULT,
+    D3DKMT_QUERYSTATISTICS_SEGMENT, D3DKMT_QUERYSTATISTICS_TYPE, D3DKMTCloseAdapter,
+    D3DKMTEnumAdapters2, D3DKMTQueryAdapterInfo, D3DKMTQueryStatistics,
+    KMTQAITYPE_ADAPTERREGISTRYINFO, KMTQAITYPE_ADAPTERTYPE, KMTQUERYADAPTERINFOTYPE,
+};
 use windows_sys::Wdk::System::SystemInformation::{
     NtQuerySystemInformation, SystemProcessorPerformanceInformation,
 };
@@ -20,6 +30,7 @@ use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows_sys::Win32::System::SystemInformation::{
     GetLogicalProcessorInformationEx, GlobalMemoryStatusEx, MEMORYSTATUSEX, RelationProcessorCore,
     SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
@@ -31,7 +42,7 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::System::WindowsProgramming::SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION;
 
 use super::ProcInfo;
-use crate::stats::{Core, Counters, CpuTime, Kind, Memory, Space, group_cores};
+use crate::stats::{Core, Counters, CpuTime, Gpu, Kind, Load, Memory, Space, group_cores};
 
 pub fn counters() -> Result<Counters> {
     let cpus = cpu_times()?;
@@ -153,6 +164,115 @@ fn memory() -> Result<Memory> {
         total: status.ullTotalPhys,
         available: status.ullAvailPhys,
     })
+}
+
+pub fn gpus(_: Duration) -> Vec<Gpu> {
+    let mut list = D3DKMT_ENUMADAPTERS2 {
+        NumAdapters: 0,
+        pAdapters: std::ptr::null_mut(),
+    };
+    // Without room for any, the call gives how many there can be.
+    if unsafe { D3DKMTEnumAdapters2(&mut list) } < 0 {
+        return Vec::new();
+    }
+    let mut adapters: Vec<D3DKMT_ADAPTERINFO> = Vec::new();
+    adapters.resize_with(list.NumAdapters as usize, || unsafe { zeroed() });
+    list.pAdapters = adapters.as_mut_ptr();
+    if unsafe { D3DKMTEnumAdapters2(&mut list) } < 0 {
+        return Vec::new();
+    }
+    adapters.truncate(list.NumAdapters as usize);
+    let gpus = adapters.iter().filter_map(adapter).collect();
+    for adapter in &adapters {
+        let close = D3DKMT_CLOSEADAPTER {
+            hAdapter: adapter.hAdapter,
+        };
+        unsafe { D3DKMTCloseAdapter(&close) };
+    }
+    gpus
+}
+
+/// A GPU with the time each of its engines has run, in units of 100 ns.
+fn adapter(info: &D3DKMT_ADAPTERINFO) -> Option<Gpu> {
+    const RENDERS: u32 = 1;
+    const SOFTWARE: u32 = 1 << 2;
+    let mut kind = 0u32;
+    query_adapter(info, KMTQAITYPE_ADAPTERTYPE, &mut kind)?;
+    if kind & (RENDERS | SOFTWARE) != RENDERS {
+        return None;
+    }
+    let mut registry: D3DKMT_ADAPTERREGISTRYINFO = unsafe { zeroed() };
+    query_adapter(info, KMTQAITYPE_ADAPTERREGISTRYINFO, &mut registry)?;
+    let wide = registry.AdapterString;
+    let end = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
+    let all = unsafe { statistics(info, D3DKMT_QUERYSTATISTICS_ADAPTER, 0)?.AdapterInformation };
+    let engines = (0..all.NodeCount).filter_map(|node| {
+        let node = statistics(info, D3DKMT_QUERYSTATISTICS_NODE, node)?;
+        let busy = unsafe { node.NodeInformation.GlobalInformation.RunningTime };
+        Some((busy, uptime()))
+    });
+    let engines = engines.collect();
+    let (mut total, mut used) = (0, 0);
+    for segment in 0..all.NbSegments {
+        let Some(segment) = statistics(info, D3DKMT_QUERYSTATISTICS_SEGMENT, segment) else {
+            continue;
+        };
+        let segment = unsafe { segment.SegmentInformation };
+        // An aperture is a window onto the machine's memory.
+        if segment.Aperture == 0 {
+            total += segment.CommitLimit;
+            used += segment.BytesResident;
+        }
+    }
+    Some(Gpu {
+        name: String::from_utf16_lossy(&wide[..end]),
+        load: Load::Engines(engines),
+        memory: (total > 0).then(|| Memory {
+            total,
+            available: total.saturating_sub(used),
+        }),
+    })
+}
+
+fn query_adapter<T>(
+    adapter: &D3DKMT_ADAPTERINFO,
+    kind: KMTQUERYADAPTERINFOTYPE,
+    answer: &mut T,
+) -> Option<()> {
+    let mut query = D3DKMT_QUERYADAPTERINFO {
+        hAdapter: adapter.hAdapter,
+        Type: kind,
+        pPrivateDriverData: std::ptr::from_mut(answer).cast(),
+        PrivateDriverDataSize: size_of::<T>() as u32,
+    };
+    (unsafe { D3DKMTQueryAdapterInfo(&mut query) } >= 0).then_some(())
+}
+
+/// The statistics of an adapter, or of its engine or memory segment `index`.
+fn statistics(
+    adapter: &D3DKMT_ADAPTERINFO,
+    kind: D3DKMT_QUERYSTATISTICS_TYPE,
+    index: u32,
+) -> Option<D3DKMT_QUERYSTATISTICS_RESULT> {
+    let mut query: D3DKMT_QUERYSTATISTICS = unsafe { zeroed() };
+    query.Type = kind;
+    query.AdapterLuid = adapter.AdapterLuid;
+    if kind == D3DKMT_QUERYSTATISTICS_NODE {
+        query.Anonymous.QueryNode = D3DKMT_QUERYSTATISTICS_QUERY_NODE { NodeId: index };
+    } else if kind == D3DKMT_QUERYSTATISTICS_SEGMENT {
+        query.Anonymous.QuerySegment = D3DKMT_QUERYSTATISTICS_QUERY_SEGMENT { SegmentId: index };
+    }
+    (unsafe { D3DKMTQueryStatistics(&raw mut query) } >= 0).then_some(query.QueryResult)
+}
+
+/// The time since the machine started, in units of 100 ns.
+fn uptime() -> i64 {
+    let (mut now, mut frequency) = (0i64, 0i64);
+    unsafe {
+        QueryPerformanceCounter(&mut now);
+        QueryPerformanceFrequency(&mut frequency);
+    }
+    (i128::from(now) * 10_000_000 / i128::from(frequency.max(1))) as i64
 }
 
 pub fn processes(full: bool) -> Result<Vec<ProcInfo>> {

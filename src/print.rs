@@ -1,4 +1,4 @@
-//! The print command: the CPU and memory numbers the waits compare against.
+//! The print command: the CPU, memory, and GPU numbers the waits compare against.
 
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -7,7 +7,7 @@ use crate::cli::PrintArgs;
 use crate::output::{print_json, table};
 use crate::probe::{self, Probes};
 use crate::remote::Remote;
-use crate::stats::{Counters, Kind, Usage};
+use crate::stats::{Counters, Gpu, Kind, Memory, Usage, gpu_use};
 use crate::units::{bytes_text, cpus_text, duration_text, share};
 use crate::wait::{Local, Source};
 
@@ -29,22 +29,21 @@ pub fn run(args: &PrintArgs, json: bool) -> Result<()> {
     };
     let probes = Probes {
         counters: true,
+        gpus: true,
         ..Probes::default()
     };
-    let first = source
-        .take(&probes)?
-        .counters
-        .context("The reading has no counters")?;
+    let first = source.take(&probes)?;
     std::thread::sleep(args.interval);
-    let second = source
-        .take(&probes)?
-        .counters
-        .context("The reading has no counters")?;
-    let usage = Usage::between(&first, &second);
+    let second = source.take(&probes)?;
+    let counters = second.counters.context("The reading has no counters")?;
+    let before = first.counters.context("The reading has no counters")?;
+    let usage = Usage::between(&before, &counters);
+    let before = first.gpus.unwrap_or_default();
+    let gpus = second.gpus.as_ref().map(|now| gpu_use(&before, now));
     match json {
-        true => print_json(&report(args, &second, &usage)),
+        true => print_json(&report(args, &counters, &usage, gpus.as_deref())),
         false => {
-            println!("{}", text(args, &second, &usage));
+            println!("{}", text(args, &counters, &usage, gpus.as_deref()));
             Ok(())
         }
     }
@@ -54,8 +53,31 @@ fn round(value: f64) -> f64 {
     (value * 10.0).round() / 10.0
 }
 
-fn report(args: &PrintArgs, counters: &Counters, usage: &Usage) -> serde_json::Value {
-    let memory = counters.memory;
+fn memory_report(memory: &Memory) -> serde_json::Value {
+    json!({
+        "total": memory.total,
+        "available": memory.available,
+        "used": memory.used(),
+        "used_percent": round(share(memory.used(), memory.total)),
+    })
+}
+
+fn report(
+    args: &PrintArgs,
+    counters: &Counters,
+    usage: &Usage,
+    gpus: Option<&[(&Gpu, f64)]>,
+) -> serde_json::Value {
+    let gpus = gpus.map(|gpus| {
+        let gpu = |(gpu, busy): &(&Gpu, f64)| {
+            json!({
+                "name": gpu.name,
+                "busy_percent": round(*busy),
+                "memory": gpu.memory.as_ref().map(memory_report),
+            })
+        };
+        gpus.iter().map(gpu).collect::<Vec<_>>()
+    });
     json!({
         "on": args.on,
         "interval_seconds": args.interval.as_secs_f64(),
@@ -69,16 +91,17 @@ fn report(args: &PrintArgs, counters: &Counters, usage: &Usage) -> serde_json::V
             "kind": core.kind,
             "busy_percent": core.cpus.iter().map(|&cpu| round(usage.cpu(cpu))).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
-        "memory": {
-            "total": memory.total,
-            "available": memory.available,
-            "used": memory.used(),
-            "used_percent": round(share(memory.used(), memory.total)),
-        },
+        "memory": memory_report(&counters.memory),
+        "gpus": gpus,
     })
 }
 
-fn text(args: &PrintArgs, counters: &Counters, usage: &Usage) -> String {
+fn text(
+    args: &PrintArgs,
+    counters: &Counters,
+    usage: &Usage,
+    gpus: Option<&[(&Gpu, f64)]>,
+) -> String {
     let memory = counters.memory;
     let mut out = String::new();
     if let Some(host) = &args.on {
@@ -92,12 +115,21 @@ fn text(args: &PrintArgs, counters: &Counters, usage: &Usage) -> String {
         counters.cores.len()
     );
     out += &format!(
-        "Memory  {} used of {} ({:.1}%), {} available\n\n",
+        "Memory  {} used of {} ({:.1}%), {} available\n",
         bytes_text(memory.used()),
         bytes_text(memory.total),
         share(memory.used(), memory.total),
         bytes_text(memory.available)
     );
+    for (gpu, busy) in gpus.unwrap_or_default() {
+        out += &format!("GPU     {busy:.1}% busy, {}", gpu.name);
+        if let Some(memory) = gpu.memory {
+            let (used, total) = (bytes_text(memory.used()), bytes_text(memory.total));
+            out += &format!(", {used} used of {total}");
+        }
+        out.push('\n');
+    }
+    out.push('\n');
     let hybrid = counters
         .cores
         .iter()

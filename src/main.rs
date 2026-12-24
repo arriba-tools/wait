@@ -187,6 +187,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 a.common,
             )
         }
+        Command::Gpu(a) => {
+            let (above, limit) = match (a.below, a.above) {
+                (Some(below), _) => (false, below),
+                (_, Some(above)) => (true, above),
+                _ => unreachable!("clap requires --below or --above"),
+            };
+            (
+                Box::new(cond::Gpu::new(above, limit, a.name, a.hold)?),
+                a.common,
+            )
+        }
         Command::Disk(a) => {
             let (above, limit) = match (a.available_below, a.available_above) {
                 (Some(below), _) => (false, below),
@@ -510,6 +521,10 @@ mod tests {
         assert_eq!(
             kind("wait-arriba mem --used-below 50% --available-above 8G"),
             Some(ErrorKind::ArgumentConflict)
+        );
+        assert_eq!(
+            kind("wait-arriba gpu --name RTX"),
+            Some(ErrorKind::MissingRequiredArgument)
         );
         assert_eq!(
             kind("wait-arriba disk /data"),
