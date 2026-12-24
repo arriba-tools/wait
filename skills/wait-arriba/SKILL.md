@@ -26,7 +26,7 @@ in a later turn. This guide is written for AI agents and describes the version t
 | Status | Meaning | Next step |
 |--------|---------|-----------|
 | 0 | The wait ended as asked | Go on |
-| 1 | wait-arriba failed, as on a bad pattern | Read the error |
+| 1 | wait-arriba failed, as on a bad pattern or a name it can't find | Read the error |
 | 2 | Bad arguments | Fix the command |
 | 3 | `--timeout` passed first | Find out why before waiting again |
 | 4 | The `--on` machine stopped answering | Check the machine |
@@ -69,7 +69,8 @@ wait-arriba unit bench-run.service --timeout 24h
 - `proc` matches process names, or whole command lines with `--full` as `pgrep -f` does. It never
   matches its own ancestors or any wait-arriba process, so wait for another wait-arriba with `pid`.
   Several waits can share one pattern. `--for` makes the state hold that long, so a
-  queue that starts its next job at once does not end the wait.
+  queue that starts its next job at once does not end the wait. A script runs under its
+  interpreter's name, so `proc train.py` fails while `python train.py` runs, and asks for `--full`.
 - `unit` waits for a systemd unit to stop and prints its result, such as
   `failed (exit-code, status 1)`. It reads the user's units, or the system's with `--system`. A
   transient unit from `systemd-run` that is gone counts as stopped.

@@ -220,6 +220,39 @@ fn a_process_wait_matches_whole_command_lines_with_full() {
     assert_eq!(code(&output), 0, "{output:?}");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_script_named_without_full_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = format!("named-script-{}.sh", std::process::id());
+    let script = dir.path().join(&name);
+    // More after sleep keeps the shell from becoming it.
+    std::fs::write(&script, "sleep 8\n:\n").unwrap();
+    let mut child = Command::new("sh").arg(&script).spawn().unwrap();
+    let log = path(&dir.path().join("run.log"));
+    let up = ["proc", "--full", "--started", &name, "--timeout", "10s"];
+    assert_eq!(code(&wait_arriba(&up)), 0);
+    for args in [
+        vec!["proc", &name],
+        vec!["log", &log, "-p", "done", "--while-proc", &name],
+    ] {
+        let output = Command::new(BIN)
+            .args(&args)
+            .args(["--timeout", "5s"])
+            .output()
+            .unwrap();
+        assert_eq!(code(&output), 1, "{output:?}");
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(err.contains("Add --full"), "{err}");
+    }
+    // An anchored pattern means the name alone, even one the command line also matches.
+    let anchored = format!("^.*{name}$");
+    let output = wait_arriba(&["proc", &anchored, "--timeout", "5s"]);
+    assert_eq!(code(&output), 0, "{output:?}");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
 #[test]
 fn two_waits_for_the_same_process_both_end_with_it() {
     // Nothing to escape, so each wait's own command line matches the pattern too.

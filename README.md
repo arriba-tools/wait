@@ -133,6 +133,9 @@ Never matched:
 - its own ancestors, and any wait-arriba process. Wait for another wait-arriba by its PID.
 - with `--full`, shells that match only because they run a wait for the same pattern
 
+A script runs under its interpreter's name. `proc train.py` fails while `python train.py` runs, and
+asks for `--full`.
+
 ### unit
 
 ```
@@ -391,7 +394,7 @@ export WAIT_ARRIBA_REMOTE='ssh -p 2222 {host} .cargo/bin/wait-arriba'
 | Status | Meaning |
 |--------|---------|
 | 0 | The wait ended as asked |
-| 1 | wait-arriba failed, as on a bad pattern or when it is not installed on the `--on` machine |
+| 1 | wait-arriba failed, as on a bad pattern, a name it can't find, or when it is not installed on the `--on` machine |
 | 2 | Bad arguments |
 | 3 | `--timeout` passed first |
 | 4 | The `--on` machine did not answer for `--unanswered-for` |

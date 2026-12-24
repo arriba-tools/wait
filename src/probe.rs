@@ -25,6 +25,13 @@ pub struct ProcQuery {
     pub full: bool,
 }
 
+impl ProcQuery {
+    /// Whether the pattern spells out a whole name, so no script was meant.
+    fn anchored(&self) -> bool {
+        self.pattern.starts_with('^') && self.pattern.ends_with('$')
+    }
+}
+
 /// A systemd unit, the user's own unless `system`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UnitQuery {
@@ -174,6 +181,9 @@ pub struct Snapshot {
     pub alive: Vec<u32>,
     #[serde(default)]
     pub procs: Vec<(ProcQuery, Vec<Proc>)>,
+    /// For a query that matches no name, the interpreters running a script it matches.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scripts: Vec<(ProcQuery, Vec<Proc>)>,
     #[serde(default)]
     pub units: Vec<(UnitQuery, UnitState)>,
     #[serde(default)]
@@ -194,6 +204,17 @@ impl Snapshot {
             .iter()
             .find(|(q, _)| q == query)
             .map_or(&[], |(_, found)| found)
+    }
+
+    /// The error for a query that names a script, whose process is named for its interpreter.
+    pub fn names_script(&self, query: &ProcQuery) -> Option<String> {
+        let (_, found) = self.scripts.iter().find(|(q, _)| q == query)?;
+        let first = found.first()?;
+        Some(format!(
+            "No process is named '{}', but {} ({}) runs a script that matches. Add --full to match \
+             command lines, or anchor the pattern with ^ and $ to match only names",
+            query.pattern, first.name, first.pid
+        ))
     }
 
     pub fn unit_of(&self, query: &UnitQuery) -> Option<&UnitState> {
@@ -224,11 +245,20 @@ pub fn take(probes: &Probes) -> Result<Snapshot> {
         .filter(|&pid| os::alive(pid))
         .collect();
     let mut procs = Vec::new();
+    let mut scripts = Vec::new();
     if !probes.procs.is_empty() {
         let full = probes.procs.iter().any(|q| q.full);
         let list = os::processes(full)?;
+        let me = std::process::id();
         for query in &probes.procs {
-            procs.push((query.clone(), matching(query, &list, std::process::id())?));
+            let found = matching(query, &list, me)?;
+            if found.is_empty() && !query.full && !query.anchored() {
+                let running = running_script(query, &os::processes(true)?, me)?;
+                if !running.is_empty() {
+                    scripts.push((query.clone(), running));
+                }
+            }
+            procs.push((query.clone(), found));
         }
     }
     let mut units = Vec::new();
@@ -256,6 +286,7 @@ pub fn take(probes: &Probes) -> Result<Snapshot> {
         gpus,
         alive,
         procs,
+        scripts,
         units,
         containers,
         files,
@@ -339,6 +370,58 @@ fn matching(query: &ProcQuery, list: &[os::ProcInfo], me: u32) -> Result<Vec<Pro
             name: p.name.clone(),
         })
         .collect())
+}
+
+/// Programs that run a script and are named for themselves: their names, the options that take code
+/// to run instead of a script, and the options that take some other value.
+const INTERPRETERS: [(&str, &str, &str); 3] = [
+    (r"^(ba|z|da|k|fi)?sh(\.exe)?$", "c", "oO"),
+    (r"(?i)^(python|pypy)[\d.]*(\.exe)?$", "c", "WX"),
+    (r"(?i)^(node|bun)(\.exe)?$", "ep", "rC"),
+];
+
+/// Whether a process runs a script from a file, rather than code on its command line as with `-c`.
+fn runs_script(proc: &os::ProcInfo) -> bool {
+    let known = INTERPRETERS
+        .iter()
+        .find(|(names, ..)| Regex::new(names).is_ok_and(|names| names.is_match(&proc.name)));
+    let Some((_, code, value)) = known else {
+        return false;
+    };
+    let mut words = proc
+        .cmdline
+        .iter()
+        .flat_map(|line| line.split_whitespace().skip(1));
+    while let Some(word) = words.next() {
+        let Some(option) = word.strip_prefix('-') else {
+            return true;
+        };
+        if let Some(long) = option.strip_prefix('-') {
+            if matches!(long.split('=').next(), Some("eval" | "print")) {
+                return false;
+            }
+            continue;
+        }
+        let mut letters = option.chars();
+        match letters.find(|&c| code.contains(c) || value.contains(c)) {
+            Some(letter) if code.contains(letter) => return false,
+            // A value not joined to its option is the next word.
+            Some(_) if letters.as_str().is_empty() => words.next(),
+            _ => None,
+        };
+    }
+    false
+}
+
+/// The interpreters that run a script `query` matches.
+fn running_script(query: &ProcQuery, list: &[os::ProcInfo], me: u32) -> Result<Vec<Proc>> {
+    let full = ProcQuery {
+        full: true,
+        ..query.clone()
+    };
+    let mut found = matching(&full, list, me)?;
+    found.retain(|p| list.iter().any(|q| q.pid == p.pid && runs_script(q)));
+    Ok(found)
 }
 
 /// A unit's state from `systemctl show`, which knows every unit, loaded or not.
@@ -608,6 +691,45 @@ mod tests {
         assert_eq!(pids(r"bench\.py", true), [30, 40, 50, 60, 62]);
         assert!(pids("wait-arriba", false).is_empty());
         assert_eq!(pids("python", false), [50, 60, 62]);
+    }
+
+    #[test]
+    fn a_script_is_found_by_its_interpreter() {
+        let script = |name: &str, cmdline: &str| {
+            let list = [os::ProcInfo {
+                pid: 5,
+                ppid: 1,
+                name: name.into(),
+                cmdline: Some(cmdline.into()),
+            }];
+            let query = ProcQuery {
+                pattern: r"runq".into(),
+                full: false,
+            };
+            !running_script(&query, &list, 1).unwrap().is_empty()
+        };
+        for (name, cmdline) in [
+            ("Python", "/opt/Python -I -B runq.py"),
+            ("python3.14", "python3.14 -m runq"),
+            ("python.exe", "python.exe runq.py"),
+            ("bash", "/bin/bash ./runq.sh"),
+            ("sh", "sh -e runq.sh"),
+            ("bash", "bash --norc -eo pipefail runq.sh"),
+            ("node", "node --max-old-space-size=9 -r hook runq.js"),
+        ] {
+            assert!(script(name, cmdline), "{cmdline}");
+        }
+        for (name, cmdline) in [
+            ("tail", "tail -f runq.log"),
+            ("zsh", "zsh -lic python runq.py"),
+            ("bash", "bash -eo pipefail -c ./runq"),
+            ("Python", "python3 -I -c import runq"),
+            ("python3", "python3 -W ignore -Xdev -c import runq"),
+            ("node", "node --eval runq()"),
+            ("bash", "bash other.sh"),
+        ] {
+            assert!(!script(name, cmdline), "{cmdline}");
+        }
     }
 
     #[test]
