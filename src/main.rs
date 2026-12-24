@@ -125,7 +125,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 name: a.unit,
                 system: a.common.system,
             };
-            (Box::new(cond::Unit { query }), a.common)
+            (Box::new(cond::Unit::new(query)), a.common)
         }
         Command::Docker(a) => {
             let want = match (a.started, a.healthy) {

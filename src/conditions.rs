@@ -348,7 +348,15 @@ impl Condition for Containers {
 }
 
 pub struct Unit {
-    pub query: UnitQuery,
+    query: UnitQuery,
+    /// Whether it was seen running.
+    seen: bool,
+}
+
+impl Unit {
+    pub fn new(query: UnitQuery) -> Unit {
+        Unit { query, seen: false }
+    }
 }
 
 impl Condition for Unit {
@@ -368,7 +376,11 @@ impl Condition for Unit {
             bail!("The check returned no state for unit {}", self.query.name);
         };
         if state.running() {
+            self.seen = true;
             return Ok(Step::Waiting(format!("{} ({})", state.active, state.sub)));
+        }
+        if let Some(error) = now.never_ran(&self.query).filter(|_| !self.seen) {
+            bail!(error);
         }
         Ok(Step::Met(Outcome {
             summary: format!("Unit {} is {}", self.query.name, state.describe()),
@@ -1088,7 +1100,7 @@ impl Condition for Disk {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::probe::{LogRead, Proc};
+    use crate::probe::{LogRead, Proc, UnitState};
     use crate::stats::{CpuTime, Memory, Space};
     use crate::wait::testing::{Script, drive};
     use crate::wait::{Ended, Guards};
@@ -1695,6 +1707,46 @@ mod tests {
         let mut answers = Script::new([Some(named), Some(script)]);
         let (ended, _) = drive(&mut wait, &Guards::default(), &mut answers, None, None);
         assert_eq!(met(ended).summary, "No process matches 'runq'");
+    }
+
+    #[test]
+    fn a_unit_that_never_ran_is_an_error() {
+        let query = UnitQuery {
+            name: "job".into(),
+            system: false,
+        };
+        let unit = |load: &str, active: &str, ran| Snapshot {
+            units: vec![(
+                query.clone(),
+                UnitState {
+                    load: load.into(),
+                    active: active.into(),
+                    ran,
+                    ..UnitState::default()
+                },
+            )],
+            ..Snapshot::default()
+        };
+        let span = Span {
+            from: Duration::ZERO,
+            to: Duration::ZERO,
+        };
+        let never = unit("not-found", "inactive", Some(false));
+        let Err(e) = Unit::new(query.clone()).step(None, &never, span) else {
+            panic!("a wrong name was taken for a unit that stopped");
+        };
+        assert!(e.to_string().contains("pass --system"), "{e}");
+        // One that ran, may have, or was seen running has stopped.
+        for answers in [
+            vec![unit("not-found", "inactive", Some(true))],
+            vec![unit("not-found", "inactive", None)],
+            vec![unit("loaded", "active", None), never],
+        ] {
+            let mut answers = Script::new(answers.into_iter().map(Some));
+            let mut wait = Unit::new(query.clone());
+            let (ended, _) = drive(&mut wait, &Guards::default(), &mut answers, None, None);
+            assert_eq!(met(ended).summary, "Unit job is gone");
+        }
     }
 
     #[test]

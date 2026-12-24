@@ -253,6 +253,45 @@ fn a_script_named_without_full_is_an_error() {
     child.wait().unwrap();
 }
 
+/// A unit wait where systemctl knows no such unit and journalctl runs `journal`.
+#[cfg(unix)]
+fn wait_for_a_missing_unit(journal: &str) -> Output {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    for (name, body) in [
+        (
+            "systemctl",
+            "echo LoadState=not-found; echo ActiveState=inactive",
+        ),
+        ("journalctl", journal),
+    ] {
+        let script = dir.path().join(name);
+        std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let folders = format!("{}:{}", path(dir.path()), std::env::var("PATH").unwrap());
+    let args = ["unit", "job", "--timeout", "10s"];
+    Command::new(BIN)
+        .args(args)
+        .env("PATH", folders)
+        .output()
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_missing_unit_counts_as_stopped_unless_it_never_ran() {
+    let ran = wait_for_a_missing_unit("echo Started job.service");
+    assert_eq!(code(&ran), 0, "{ran:?}");
+    let hidden = "echo '-- No entries --'; echo 'Hint: You are currently not seeing messages' >&2";
+    let unreadable = wait_for_a_missing_unit(hidden);
+    assert_eq!(code(&unreadable), 0, "{unreadable:?}");
+    let never = wait_for_a_missing_unit("echo '-- No entries --'");
+    assert_eq!(code(&never), 1, "{never:?}");
+    let err = String::from_utf8_lossy(&never.stderr);
+    assert!(err.contains("no record of it"), "{err}");
+}
+
 #[test]
 fn two_waits_for_the_same_process_both_end_with_it() {
     // Nothing to escape, so each wait's own command line matches the pattern too.

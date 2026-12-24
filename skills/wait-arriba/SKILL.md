@@ -73,7 +73,8 @@ wait-arriba unit bench-run.service --timeout 24h
   interpreter's name, so `proc train.py` fails while `python train.py` runs, and asks for `--full`.
 - `unit` waits for a systemd unit to stop and prints its result, such as
   `failed (exit-code, status 1)`. It reads the user's units, or the system's with `--system`. A
-  transient unit from `systemd-run` that is gone counts as stopped.
+  transient unit from `systemd-run` that is gone counts as stopped, but one the journal has no
+  record of is an error, since its name is likely wrong.
 
 ## Docker Containers
 

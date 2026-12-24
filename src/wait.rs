@@ -154,7 +154,8 @@ impl Guards {
 
     /// The error for a guard that likely never matched what it was meant to.
     fn mistaken(&self, snapshot: &Snapshot) -> Option<String> {
-        self.procs.iter().find_map(|q| snapshot.names_script(q))
+        let script = self.procs.iter().find_map(|q| snapshot.names_script(q));
+        script.or_else(|| self.units.iter().find_map(|q| snapshot.never_ran(q)))
     }
 
     /// What stopped, if anything did.

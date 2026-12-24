@@ -108,6 +108,9 @@ pub struct UnitState {
     pub sub: String,
     pub result: String,
     pub status: Option<i32>,
+    /// Whether the journal shows that a unit no longer loaded ever ran, unset when it can't tell.
+    #[serde(default)]
+    pub ran: Option<bool>,
 }
 
 impl UnitState {
@@ -124,6 +127,7 @@ impl UnitState {
             sub: get("SubState"),
             result: get("Result"),
             status: get("ExecMainStatus").parse().ok(),
+            ran: None,
         }
     }
 
@@ -135,9 +139,13 @@ impl UnitState {
         )
     }
 
+    fn loaded(&self) -> bool {
+        self.load != "not-found"
+    }
+
     /// The state as people read it, as in `failed (exit-code, status 1)`.
     pub fn describe(&self) -> String {
-        if self.load == "not-found" {
+        if !self.loaded() {
             return "gone".to_string();
         }
         let mut notes: Vec<String> = Vec::new();
@@ -219,6 +227,21 @@ impl Snapshot {
 
     pub fn unit_of(&self, query: &UnitQuery) -> Option<&UnitState> {
         self.units.iter().find(|(q, _)| q == query).map(|(_, s)| s)
+    }
+
+    /// The error for a unit that is not loaded and never ran, so its name is likely wrong.
+    pub fn never_ran(&self, query: &UnitQuery) -> Option<String> {
+        let state = self.unit_of(query)?;
+        let hint = match query.system {
+            true => "leave out --system for one of your own",
+            false => "pass --system for one of the system's",
+        };
+        (!state.loaded() && state.ran == Some(false)).then(|| {
+            format!(
+                "Unit {} is not loaded, and the journal has no record of it. Check its name, or {hint}",
+                query.name
+            )
+        })
     }
 
     pub fn container_of(&self, name: &str) -> Option<&ContainerState> {
@@ -424,6 +447,24 @@ fn running_script(query: &ProcQuery, list: &[os::ProcInfo], me: u32) -> Result<V
     Ok(found)
 }
 
+/// Whether the journal holds a line from a unit, or nothing when it could not be read in full.
+fn ran(query: &UnitQuery, limit: Duration) -> Option<bool> {
+    let mut command = Command::new("journalctl");
+    match query.system {
+        true => command.arg(format!("--unit={}", query.name)),
+        false => command.args(["--user", &format!("--user-unit={}", query.name)]),
+    };
+    // --output=cat would hide the notice on stderr that some entries may not be read.
+    command.args(["--lines=1", "--no-pager"]);
+    let output = run_with_limit(command, limit).ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    // Lines such as `-- No entries --` are journalctl's own.
+    if text.lines().any(|line| !line.starts_with("-- ")) {
+        return Some(true);
+    }
+    (output.status.success() && output.stderr.is_empty()).then_some(false)
+}
+
 /// A unit's state from `systemctl show`, which knows every unit, loaded or not.
 fn unit_state(query: &UnitQuery, limit: Duration) -> Result<UnitState> {
     let mut command = Command::new("systemctl");
@@ -445,7 +486,11 @@ fn unit_state(query: &UnitQuery, limit: Duration) -> Result<UnitState> {
         let err = String::from_utf8_lossy(&output.stderr);
         bail!("systemctl show {} failed: {}", query.name, err.trim());
     }
-    Ok(UnitState::parse(&String::from_utf8_lossy(&output.stdout)))
+    let mut state = UnitState::parse(&String::from_utf8_lossy(&output.stdout));
+    if !state.loaded() {
+        state.ran = ran(query, limit);
+    }
+    Ok(state)
 }
 
 fn read_log(query: &LogQuery) -> Result<LogRead> {
