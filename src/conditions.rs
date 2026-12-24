@@ -156,6 +156,8 @@ pub struct Procs {
     pub started: bool,
     pub need: Duration,
     held: Held,
+    /// Whether any process matched so far.
+    seen: bool,
 }
 
 impl Procs {
@@ -165,6 +167,7 @@ impl Procs {
             started,
             need,
             held: Held::default(),
+            seen: false,
         }
     }
 }
@@ -191,6 +194,10 @@ impl Condition for Procs {
 
     fn step(&mut self, _: Option<&Snapshot>, now: &Snapshot, span: Span) -> Result<Step> {
         let found = now.procs_of(&self.query);
+        self.seen |= !found.is_empty();
+        if let Some(error) = now.names_script(&self.query).filter(|_| !self.seen) {
+            bail!(error);
+        }
         let names: Vec<String> = found
             .iter()
             .map(|p| format!("{} ({})", p.name, p.pid))
@@ -1650,6 +1657,44 @@ mod tests {
         let (ended, waited) = drive(&mut file, &Guards::default(), &mut script, None, None);
         assert_eq!(met(ended).summary, "job.done exists");
         assert_eq!(waited, Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_process_wait_that_names_a_script_is_an_error() {
+        let query = ProcQuery {
+            pattern: "runq".into(),
+            full: false,
+        };
+        let proc = |name: &str| {
+            vec![Proc {
+                pid: 9,
+                name: name.into(),
+            }]
+        };
+        let script = Snapshot {
+            scripts: vec![(query.clone(), proc("python3"))],
+            ..Snapshot::default()
+        };
+        let span = Span {
+            from: Duration::ZERO,
+            to: Duration::ZERO,
+        };
+        for started in [false, true] {
+            let mut wait = Procs::new(query.clone(), started, Duration::ZERO);
+            let Err(e) = wait.step(None, &script, span) else {
+                panic!("a script was taken for no process");
+            };
+            assert!(e.to_string().contains("Add --full"), "{e}");
+        }
+        // A process of that name ran, so the wait was for it.
+        let named = Snapshot {
+            procs: vec![(query.clone(), proc("runq"))],
+            ..Snapshot::default()
+        };
+        let mut wait = Procs::new(query, false, Duration::ZERO);
+        let mut answers = Script::new([Some(named), Some(script)]);
+        let (ended, _) = drive(&mut wait, &Guards::default(), &mut answers, None, None);
+        assert_eq!(met(ended).summary, "No process matches 'runq'");
     }
 
     #[test]

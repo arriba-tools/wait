@@ -1,7 +1,7 @@
 //! The loop every wait shares: check, judge the condition and the guards, pause, and check again,
 //! until the condition holds, a guard ends, or the time runs out.
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use serde_json::Value;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -152,6 +152,11 @@ impl Guards {
         }
     }
 
+    /// The error for a guard that likely never matched what it was meant to.
+    fn mistaken(&self, snapshot: &Snapshot) -> Option<String> {
+        self.procs.iter().find_map(|q| snapshot.names_script(q))
+    }
+
     /// What stopped, if anything did.
     fn ended(&self, snapshot: &Snapshot) -> Option<String> {
         if let Some(pid) = self.pids.iter().find(|pid| !snapshot.alive.contains(pid)) {
@@ -252,6 +257,9 @@ pub fn run(
                     Step::Met(outcome) => return Ok(Ended::Met(outcome)),
                     Step::Stopped(what) => return Ok(Ended::Stopped(what)),
                     Step::Waiting(text) => status = text,
+                }
+                if let Some(error) = guards.mistaken(&snapshot).filter(|_| before.is_none()) {
+                    bail!(error);
                 }
                 if let Some(stopped) = guards.ended(&snapshot) {
                     return Ok(Ended::Stopped(stopped));
@@ -380,6 +388,7 @@ pub mod testing {
 mod tests {
     use super::testing::*;
     use super::*;
+    use crate::probe::Proc;
 
     /// Met at the check numbered `at`, counting from 0.
     struct MetAt {
@@ -551,6 +560,51 @@ mod tests {
             None,
         );
         assert!(matches!(ended, Ended::Met(_)));
+    }
+
+    #[test]
+    fn a_guard_that_names_a_script_is_an_error_at_the_first_check_only() {
+        let query = ProcQuery {
+            pattern: "train".into(),
+            full: false,
+        };
+        let guards = Guards {
+            procs: vec![query.clone()],
+            ..Guards::default()
+        };
+        let found = |name: &str| {
+            let proc = Proc {
+                pid: 9,
+                name: name.into(),
+            };
+            vec![(query.clone(), vec![proc])]
+        };
+        let named = Snapshot {
+            procs: found("train"),
+            ..Snapshot::default()
+        };
+        let script = Snapshot {
+            scripts: found("python3"),
+            ..Snapshot::default()
+        };
+        let limits = Limits {
+            interval: Duration::from_secs(1),
+            timeout: None,
+            misses: None,
+        };
+        let wait = |answers: Vec<Snapshot>| {
+            run(
+                &mut never(),
+                &guards,
+                &mut Script::new(answers.into_iter().map(Some)),
+                &FakeClock::default(),
+                &limits,
+                &mut |_| {},
+            )
+        };
+        let error = wait(vec![script.clone()]).unwrap_err().to_string();
+        assert!(error.contains("python3 (9) runs a script"), "{error}");
+        assert!(matches!(wait(vec![named, script]), Ok(Ended::Stopped(_))));
     }
 
     #[test]
