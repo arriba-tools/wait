@@ -23,9 +23,11 @@ jobs:
     name: Clippy ${{ matrix.os }}
     strategy:
       matrix:
-        # Platform-gated code only gets linted on the platform that compiles it.
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Platform-gated code only gets linted on the platform that compiles it. The macOS build lints
+        # its own.
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
