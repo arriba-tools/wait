@@ -211,7 +211,7 @@ pub enum Misses {
 
 /// How far past the interval two checks may start before this machine must have slept. A check
 /// takes at most a minute.
-const SLEPT: Duration = Duration::from_secs(120);
+pub const SLEPT: Duration = Duration::from_secs(120);
 
 pub struct Limits {
     pub interval: Duration,

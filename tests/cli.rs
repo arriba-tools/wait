@@ -613,6 +613,119 @@ fn another_machine_is_checked_through_the_remote_command() {
     }
 }
 
+/// A stand-in for fly, which runs commands here and records its sessions.
+#[cfg(unix)]
+fn fake_fly(folder: &Path) -> String {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fly = folder.join("fly");
+    let script = format!(
+        r#"#!/bin/sh
+cd "{}"
+[ "$1 $2 $3 $5" = "sprites exec -s --no-port-forward" ] || exit 9
+[ "$4" = gone ] && {{ echo 'Error: failed to connect (HTTP 404): sprite not found' >&2; exit 1; }}
+[ "$4" = bare ] && {{ echo 'executable file `wait-arriba` not found in $PATH' >&2; exit 1; }}
+[ "$4$6" = shy--stdin ] && {{ echo refused >> sessions; exit 1; }}
+[ "$6" = --stdin ] && {{ echo open >> sessions; cat; echo closed >> sessions; exit; }}
+shift 8
+exec {BIN} "$@"
+"#,
+        folder.display()
+    );
+    std::fs::write(&fly, script).unwrap();
+    std::fs::set_permissions(&fly, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    format!("{}:{path}", folder.display())
+}
+
+/// Whether something turns true within 10 seconds.
+#[cfg(unix)]
+fn until(mut done: impl FnMut() -> bool) -> bool {
+    let start = Instant::now();
+    while !done() {
+        if start.elapsed() > Duration::from_secs(10) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sprite_is_held_awake_while_a_wait_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let path_var = fake_fly(dir.path());
+    let sessions = dir.path().join("sessions");
+    let read = || std::fs::read_to_string(&sessions).unwrap_or_default();
+    let wait = |file: &str| {
+        let mut command = Command::new(BIN);
+        command
+            .args(["file", file, "--on", "sprite:web", "--interval", "100ms"])
+            .env("PATH", &path_var)
+            .env("WAIT_ARRIBA_REMOTE", "false {host}");
+        command
+    };
+
+    // A wait that ends at its first check opens no session.
+    let output = wait(&path(dir.path())).output().unwrap();
+    assert_eq!(code(&output), 0, "{output:?}");
+    assert_eq!(read(), "");
+
+    // The session is closed by the time a wait has ended.
+    let output = wait("no-such-file")
+        .args(["--timeout", "500ms"])
+        .output()
+        .unwrap();
+    assert_eq!(code(&output), 3, "{output:?}");
+    assert_eq!(read(), "open\nclosed\n");
+    std::fs::remove_file(&sessions).unwrap();
+
+    let mut child = wait("no-such-file").spawn().unwrap();
+    assert!(until(|| read() == "open\n"));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(until(|| read() == "open\nclosed\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sprite_that_cannot_be_held_awake_is_warned_about_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = Command::new(BIN)
+        .args(["file", "no-such-file", "--on", "sprite:shy"])
+        .args(["--interval", "100ms", "--timeout", "1s"])
+        .env("PATH", fake_fly(dir.path()))
+        .output()
+        .unwrap();
+    assert_eq!(code(&output), 3, "{output:?}");
+    let tries = std::fs::read_to_string(dir.path().join("sessions")).unwrap();
+    assert!(tries.lines().count() > 1, "{tries}");
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(err.matches("ended early").count(), 1, "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sprite_that_cannot_be_checked_fails_the_first_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let path_var = fake_fly(dir.path());
+    for (name, said) in [
+        ("gone", "sprite not found"),
+        ("bare", "fly sprites exec -s bare -- sh -c 'mkdir"),
+        ("", "names no sprite"),
+    ] {
+        let output = Command::new(BIN)
+            .args(["idle", "--on", &format!("sprite:{name}")])
+            .env("PATH", &path_var)
+            .output()
+            .unwrap();
+        assert_eq!(code(&output), 1, "{output:?}");
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(err.contains(said), "{err}");
+    }
+}
+
 /// A server that sends each new connection the next of `answers`, then the last one again. An empty
 /// answer keeps the connection open without a word.
 fn serve(answers: &'static [&'static str]) -> String {
