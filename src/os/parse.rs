@@ -59,6 +59,17 @@ pub fn pid_stat(text: &str) -> Option<(String, char, u32)> {
     Some((name, state, ppid))
 }
 
+/// When a process started, in clock ticks since boot, from /proc/PID/stat.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn start_time(text: &str) -> Option<u64> {
+    let close = text.rfind(')')?;
+    text.get(close + 1..)?
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
+}
+
 /// The arguments in a macOS KERN_PROCARGS2 buffer: the argument count, the executable's path,
 /// NUL padding, then the arguments, each ending in a NUL.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -169,6 +180,13 @@ mod tests {
         let old = "MemTotal: 32768 kB\nMemFree: 1024 kB\nBuffers: 512 kB\nCached: 2048 kB\n";
         assert_eq!(meminfo(old).unwrap().available, 3584 << 10);
         assert!(meminfo("MemFree: 1 kB\n").is_err());
+    }
+
+    #[test]
+    fn start_time_counts_from_the_end_of_the_name() {
+        let text = "1 (a (b) c) S 0 1 1 0 -1 4194560 1 2 3 4 5 6 7 8 20 0 1 0 520 1000 10";
+        assert_eq!(start_time(text), Some(520));
+        assert_eq!(start_time("1 (tini) S 0"), None);
     }
 
     #[test]

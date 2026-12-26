@@ -115,6 +115,10 @@ pub trait Condition {
     fn probes(&self) -> Probes;
     /// Judge a check, given the one before it.
     fn step(&mut self, before: Option<&Snapshot>, now: &Snapshot, span: Span) -> Result<Step>;
+    /// What this waits to see end that ran at the check before, when a restart has ended it.
+    fn lost(&self, _before: &Snapshot, _now: &Snapshot) -> Option<String> {
+        None
+    }
     /// The time between checks from this machine, unless --interval gives one.
     fn interval(&self) -> Duration {
         Duration::from_secs(1)
@@ -123,6 +127,16 @@ pub trait Condition {
     fn picks_cpus(&self) -> bool {
         false
     }
+}
+
+/// Processes by PID, as in `process 7` or `processes 7, 8`.
+pub fn pids_text(pids: &[u32]) -> String {
+    let list: Vec<String> = pids.iter().map(u32::to_string).collect();
+    let noun = match pids.len() {
+        1 => "process",
+        _ => "processes",
+    };
+    format!("{noun} {}", list.join(", "))
 }
 
 /// What must keep running while a wait goes on. A wait ends early once any of it stops.
@@ -228,6 +242,8 @@ pub fn run(
     show: &mut dyn FnMut(&str),
 ) -> Result<Ended> {
     let mut before: Option<(Snapshot, Duration)> = None;
+    // The last boot a check named, since not every check can tell.
+    let mut boot: Option<String> = None;
     let mut misses = 0;
     let mut missing_since = None;
     let mut last_wall = clock.wall();
@@ -253,6 +269,14 @@ pub fn run(
                     to: now,
                 };
                 let previous = before.as_ref().map(|(snapshot, _)| snapshot);
+                let restarted = boot.is_some() && snapshot.boot.is_some() && boot != snapshot.boot;
+                boot = snapshot.boot.clone().or(boot);
+                let lost = previous.and_then(|before| condition.lost(before, &snapshot));
+                if let Some(what) = lost.filter(|_| restarted) {
+                    return Ok(Ended::Stopped(format!(
+                        "the machine restarted while {what} ran"
+                    )));
+                }
                 // The condition is judged first, so a log line a process wrote as it exited wins.
                 match condition.step(previous, &snapshot, span)? {
                     Step::Met(outcome) => return Ok(Ended::Met(outcome)),
@@ -261,6 +285,12 @@ pub fn run(
                 }
                 if let Some(error) = guards.mistaken(&snapshot).filter(|_| before.is_none()) {
                     bail!(error);
+                }
+                if restarted && !guards.pids.is_empty() {
+                    return Ok(Ended::Stopped(format!(
+                        "the machine restarted while {} ran",
+                        pids_text(&guards.pids)
+                    )));
                 }
                 if let Some(stopped) = guards.ended(&snapshot) {
                     return Ok(Ended::Stopped(stopped));
@@ -561,6 +591,38 @@ mod tests {
             None,
         );
         assert!(matches!(ended, Ended::Met(_)));
+    }
+
+    #[test]
+    fn a_restart_ends_a_wait_that_a_reused_pid_would_keep_going() {
+        let guards = Guards {
+            pids: vec![7],
+            ..Guards::default()
+        };
+        let at = |boot: &str| {
+            Some(Snapshot {
+                boot: Some(boot.into()),
+                alive: vec![7],
+                ..Snapshot::default()
+            })
+        };
+        let mut script = Script::new([at("a"), None, at("b")]);
+        let (ended, _) = drive(&mut never(), &guards, &mut script, None, Some(5));
+        assert!(
+            matches!(ended, Ended::Stopped(what) if what == "the machine restarted while process 7 ran")
+        );
+
+        // A check that names no boot is passed over.
+        let silent = Snapshot {
+            alive: vec![7],
+            ..Snapshot::default()
+        };
+        let mut script = Script::new([at("a"), Some(silent.clone()), at("a")]);
+        let (ended, _) = drive(&mut never(), &guards, &mut script, Some(4), None);
+        assert!(matches!(ended, Ended::TimedOut(_)));
+        let mut script = Script::new([at("a"), Some(silent), at("b")]);
+        let (ended, _) = drive(&mut never(), &guards, &mut script, Some(4), None);
+        assert!(matches!(ended, Ended::Stopped(_)));
     }
 
     #[test]

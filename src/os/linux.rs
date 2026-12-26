@@ -232,6 +232,15 @@ pub fn disk(path: &Path) -> Result<Space> {
     })
 }
 
+/// A restarted container keeps the boot ID, but its first process has a new start time.
+pub fn boot() -> Option<String> {
+    let id = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    // A process may give itself a name that is not UTF-8.
+    let init = fs::read("/proc/1/stat").ok()?;
+    let started = parse::start_time(&String::from_utf8_lossy(&init))?;
+    Some(format!("{} {started}", id.trim()))
+}
+
 pub fn alive(pid: u32) -> bool {
     fs::read_to_string(format!("/proc/{pid}/stat"))
         .ok()

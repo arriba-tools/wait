@@ -30,7 +30,7 @@ in a later turn. This guide is written for AI agents and describes the version t
 | 2 | Bad arguments | Fix the command |
 | 3 | `--timeout` passed first | Find out why before waiting again |
 | 4 | The `--on` machine stopped answering | Check the machine |
-| 5 | What `--while-pid`, `--while-proc`, or `--while-unit` named stopped first, or a container did before it was ready | Read its log for the failure |
+| 5 | What `--while-pid`, `--while-proc`, or `--while-unit` named stopped first, a container did before it was ready, or a reboot ended what the wait was for | Read its log for the failure |
 
 A command after `--` runs once the wait ends with 0, and its status becomes wait-arriba's. Every
 wait first prints `Waiting for ...` on stderr, and once it ends prints one line saying what ended

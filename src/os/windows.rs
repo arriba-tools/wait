@@ -377,6 +377,10 @@ pub fn disk(path: &Path) -> Result<Space> {
     Ok(Space { total, available })
 }
 
+pub fn boot() -> Option<String> {
+    None
+}
+
 pub fn alive(pid: u32) -> bool {
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if handle.is_null() {

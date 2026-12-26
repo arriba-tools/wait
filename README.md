@@ -381,6 +381,8 @@ wait-arriba unit nightly-build.service --on build-box --timeout 24h
 - wait-arriba must be installed on both machines.
 - The waiting stays on this machine, and each check is a short call. A machine that reboots is picked
   up again, and nothing is left running there.
+- When a reboot ends the process or unit a wait is for, it exits 5 rather than 0. Windows machines
+  don't report a reboot.
 - Time this machine was asleep does not count toward `--unanswered-for`.
 
 The checks go through `ssh -o BatchMode=yes -o ConnectTimeout=10 {host} wait-arriba`. Set
@@ -399,7 +401,7 @@ export WAIT_ARRIBA_REMOTE='ssh -p 2222 {host} .cargo/bin/wait-arriba'
 | 2 | Bad arguments |
 | 3 | `--timeout` passed first |
 | 4 | The `--on` machine did not answer for `--unanswered-for` |
-| 5 | What `--while-pid`, `--while-proc`, or `--while-unit` named stopped first, or a container did before it was ready |
+| 5 | What `--while-pid`, `--while-proc`, or `--while-unit` named stopped first, a container did before it was ready, or a reboot ended what the wait was for |
 
 ## How it measures
 

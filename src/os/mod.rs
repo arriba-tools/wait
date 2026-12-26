@@ -6,6 +6,7 @@
 //! - `gpus(limit)`, every GPU whose use this user can read, with `limit` for a program it may run
 //! - `processes(full)`, every process with its parent and name, and its command line when `full`
 //! - `alive(pid)`, whether a process is still running
+//! - `boot()`, text that changes when the machine or container restarts, or None where it is unknown
 //! - `disk(path)`, the size of the disk holding a path and the space left on it
 //! - `PidWatch`, which sleeps until a watched process exits
 
