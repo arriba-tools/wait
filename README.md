@@ -55,7 +55,7 @@ cargo install --git https://github.com/arriba-tools/wait
 
 | Command | Does |
 |---------|------|
-| [`print`](#print) | Prints the CPU, memory, and GPU numbers the waits compare against |
+| [`print`](#print) | Prints the CPU, memory, disk, and GPU numbers the waits compare against |
 | [`upgrade`](#upgrade) | Installs the latest release |
 
 Every wait takes the [same options](#options-for-every-wait), such as `--timeout` and `--on`, and can
@@ -308,12 +308,18 @@ wait-arriba disk /data --available-below 20GiB --while-pid 4242 --timeout 24h --
 
 ### print
 
-Prints the CPU, memory, and GPU numbers the waits compare against, and exits.
+```
+wait-arriba print [PATH] [OPTIONS]
+```
+
+Prints the CPU, memory, disk, and GPU numbers the waits compare against, and exits. The disk is the
+one that holds `PATH`, the current folder by default.
 
 ```
 $ wait-arriba print
 CPU     72.7% busy over 1s, 10 CPUs in 10 cores
 Memory  26.4 GiB used of 32.0 GiB (82.6%), 5.6 GiB available
+Disk    34.1 GiB available of 926.3 GiB (3.7%), on .
 GPU     84.0% busy, Apple M5
 
 Core  CPUs  Kind         Busy
@@ -323,8 +329,9 @@ Core  CPUs  Kind         Busy
 ```
 
 `--json` lists each GPU under `gpus` with its `name`, `busy_percent`, and `memory`, which is `null`
-for one that shares the machine's memory. `gpus` is empty when none can be read, and `null` when the
-`--on` machine has a wait-arriba too old to say.
+for one that shares the machine's memory. `gpus` is empty when none can be read. `disk` has its
+`path`, `total`, `available`, and `available_percent`, and is `null` on a filesystem that reports no
+size, such as `/proc`. Both are `null` when the `--on` machine has a wait-arriba too old to say.
 
 ### upgrade
 
