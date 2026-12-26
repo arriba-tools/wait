@@ -1,6 +1,6 @@
 [package]
 name = "wait-arriba"
-version = "1.4.2"
+version = "1.5.0"
 edition = "2024"
 description = "Wait for processes, Docker containers, URLs, idle cores, CPU, GPU, memory, and disk space thresholds, files, and log lines, here or on another machine"
 license = "MIT"
