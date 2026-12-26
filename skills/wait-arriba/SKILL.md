@@ -140,7 +140,8 @@ wait-arriba gpu --above 50% --name RTX --timeout 10m
 ```
 
 - `print` shows the numbers these waits compare against: each core's CPUs and how busy each one
-  was over a second, total CPU use, memory, and GPUs. Read it before picking thresholds.
+  was over a second, total CPU use, memory, disk space, and GPUs. Read it before picking
+  thresholds. `print /data` reads the disk holding that path rather than the current folder's.
 - `idle` waits for every CPU to stay below `--below`, 10% unless set, for `--for`, 10 s unless set.
 - `cores` waits for physical cores whose every CPU, hyperthreads included, stays idle. It names
   them, and fills `{cpus}` (as `2,6`) and `{mask}` (as `0x44`) into the command after `--`.

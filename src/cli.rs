@@ -65,7 +65,7 @@ pub enum Command {
     Gpu(GpuArgs),
     /// Wait for the available space on a disk to cross a threshold and stay there
     Disk(DiskArgs),
-    /// Print the CPU, memory, and GPU numbers the waits compare against
+    /// Print the CPU, memory, disk, and GPU numbers the waits compare against
     Print(PrintArgs),
     /// Replace wait-arriba with its latest release, then export the installed skills again
     Upgrade(UpgradeArgs),
@@ -412,6 +412,10 @@ pub struct DiskArgs {
 
 #[derive(Args)]
 pub struct PrintArgs {
+    /// A path on the disk whose space to print
+    #[arg(default_value = ".")]
+    pub path: String,
+
     /// How long to measure CPU and GPU use over
     #[arg(long, value_name = "DURATION", default_value = "1s", value_parser = units::duration)]
     pub interval: Duration,

@@ -1,4 +1,4 @@
-//! The print command: the CPU, memory, and GPU numbers the waits compare against.
+//! The print command: the CPU, memory, disk, and GPU numbers the waits compare against.
 
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -7,7 +7,7 @@ use crate::cli::PrintArgs;
 use crate::output::{print_json, table};
 use crate::probe::{self, Probes};
 use crate::remote::Remote;
-use crate::stats::{Counters, Gpu, Kind, Memory, Usage, gpu_use};
+use crate::stats::{Counters, Gpu, Kind, Memory, Space, Usage, gpu_use};
 use crate::units::{bytes_text, cpus_text, duration_text, share};
 use crate::wait::{Local, Source};
 
@@ -30,20 +30,26 @@ pub fn run(args: &PrintArgs, json: bool) -> Result<()> {
     let probes = Probes {
         counters: true,
         gpus: true,
+        disks: vec![args.path.clone()],
         ..Probes::default()
     };
     let first = source.take(&probes)?;
     std::thread::sleep(args.interval);
     let second = source.take(&probes)?;
-    let counters = second.counters.context("The reading has no counters")?;
+    let counters = second
+        .counters
+        .as_ref()
+        .context("The reading has no counters")?;
     let before = first.counters.context("The reading has no counters")?;
-    let usage = Usage::between(&before, &counters);
+    let usage = Usage::between(&before, counters);
     let before = first.gpus.unwrap_or_default();
     let gpus = second.gpus.as_ref().map(|now| gpu_use(&before, now));
+    // A filesystem such as /proc reports no size.
+    let disk = second.disk_of(&args.path).filter(|space| space.total > 0);
     match json {
-        true => print_json(&report(args, &counters, &usage, gpus.as_deref())),
+        true => print_json(&report(args, counters, &usage, disk, gpus.as_deref())),
         false => {
-            println!("{}", text(args, &counters, &usage, gpus.as_deref()));
+            println!("{}", text(args, counters, &usage, disk, gpus.as_deref()));
             Ok(())
         }
     }
@@ -66,6 +72,7 @@ fn report(
     args: &PrintArgs,
     counters: &Counters,
     usage: &Usage,
+    disk: Option<&Space>,
     gpus: Option<&[(&Gpu, f64)]>,
 ) -> serde_json::Value {
     let gpus = gpus.map(|gpus| {
@@ -92,6 +99,12 @@ fn report(
             "busy_percent": core.cpus.iter().map(|&cpu| round(usage.cpu(cpu))).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
         "memory": memory_report(&counters.memory),
+        "disk": disk.map(|space| json!({
+            "path": args.path,
+            "total": space.total,
+            "available": space.available,
+            "available_percent": round(share(space.available, space.total)),
+        })),
         "gpus": gpus,
     })
 }
@@ -100,6 +113,7 @@ fn text(
     args: &PrintArgs,
     counters: &Counters,
     usage: &Usage,
+    disk: Option<&Space>,
     gpus: Option<&[(&Gpu, f64)]>,
 ) -> String {
     let memory = counters.memory;
@@ -121,6 +135,15 @@ fn text(
         share(memory.used(), memory.total),
         bytes_text(memory.available)
     );
+    if let Some(space) = disk {
+        out += &format!(
+            "Disk    {} available of {} ({:.1}%), on {}\n",
+            bytes_text(space.available),
+            bytes_text(space.total),
+            share(space.available, space.total),
+            args.path
+        );
+    }
     for (gpu, busy) in gpus.unwrap_or_default() {
         out += &format!("GPU     {busy:.1}% busy, {}", gpu.name);
         if let Some(memory) = gpu.memory {

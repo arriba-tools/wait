@@ -449,6 +449,49 @@ fn print_reports_cpu_and_memory() {
     assert!(text.contains("\nCore  CPUs"), "{text}");
 }
 
+#[test]
+fn print_reports_the_disk_holding_a_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let there = path(dir.path());
+    let output = wait_arriba(&["print", &there, "--interval", "100ms", "--json"]);
+    assert_eq!(code(&output), 0, "{output:?}");
+    let disk = &json(&output)["disk"];
+    assert_eq!(disk["path"], there.as_str());
+    let (total, available) = (&disk["total"], &disk["available"]);
+    assert!(total.as_u64().unwrap() >= available.as_u64().unwrap());
+    let percent = disk["available_percent"].as_f64().unwrap();
+    assert!((0.0..=100.0).contains(&percent), "{disk}");
+
+    let output = wait_arriba(&["print", "--interval", "100ms", "--json"]);
+    assert_eq!(json(&output)["disk"]["path"], ".");
+    let text = stdout(&wait_arriba(&["print", &there, "--interval", "100ms"]));
+    assert!(text.contains("\nDisk    "), "{text}");
+    assert!(text.contains(&format!("%), on {there}\n")), "{text}");
+
+    let missing = path(&dir.path().join("missing"));
+    let output = wait_arriba(&["print", &missing, "--interval", "100ms"]);
+    assert_eq!(code(&output), 1, "{output:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn print_leaves_out_a_disk_the_other_machine_did_not_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let machine = fake_machine(dir.path());
+    let print = |options: &[&str]| {
+        Command::new(BIN)
+            .args(["print", "--on", &machine, "--interval", "100ms"])
+            .args(options)
+            .env("WAIT_ARRIBA_REMOTE", "sh {host}")
+            .output()
+            .unwrap()
+    };
+    let output = print(&["--json"]);
+    assert_eq!(code(&output), 0, "{output:?}");
+    assert!(json(&output)["disk"].is_null());
+    assert!(!stdout(&print(&[])).contains("Disk"));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_command_that_hangs_does_not_outlast_the_timeout() {
