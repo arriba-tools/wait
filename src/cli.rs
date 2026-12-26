@@ -102,7 +102,8 @@ pub struct Common {
     #[arg(long, help_heading = "Waiting")]
     pub system: bool,
 
-    /// Check another machine, through ssh or the command in WAIT_ARRIBA_REMOTE
+    /// Check another machine, through ssh or the command in WAIT_ARRIBA_REMOTE, or a Fly.io sprite
+    /// as sprite:NAME
     #[arg(long, value_name = "HOST", help_heading = "Another machine")]
     pub on: Option<String>,
 
@@ -415,7 +416,8 @@ pub struct PrintArgs {
     #[arg(long, value_name = "DURATION", default_value = "1s", value_parser = units::duration)]
     pub interval: Duration,
 
-    /// Print another machine's numbers, through ssh or the command in WAIT_ARRIBA_REMOTE
+    /// Print another machine's numbers, through ssh or the command in WAIT_ARRIBA_REMOTE, or a
+    /// Fly.io sprite's as sprite:NAME
     #[arg(long, value_name = "HOST")]
     pub on: Option<String>,
 

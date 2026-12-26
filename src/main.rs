@@ -285,6 +285,8 @@ fn waiting(mut condition: Box<dyn Condition>, common: Common, json: bool) -> Res
         eprint!("\r\x1b[2K");
     }
     let waited = wait::Clock::now(&clock);
+    // The command after `--` replaces this process, which would skip the source's cleanup.
+    drop(source);
     finish(ended, &common, waited, json)
 }
 

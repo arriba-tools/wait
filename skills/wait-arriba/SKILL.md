@@ -173,6 +173,7 @@ wait-arriba print --on build-box
 wait-arriba idle --on build-box --for 1m --timeout 6h
 wait-arriba log /srv/runs/a.log -p done --on build-box --timeout 12h
 wait-arriba unit bench.service --on build-box --unanswered-for 1h --timeout 24h
+wait-arriba log '~/build.log' -p '^done|error' --on sprite:my-app --timeout 3h
 ```
 
 - `--on` runs `wait-arriba print --raw` on the machine at each check, through
@@ -180,6 +181,9 @@ wait-arriba unit bench.service --on build-box --unanswered-for 1h --timeout 24h
   waiting stays here, and no single remote call runs longer than a minute.
 - `WAIT_ARRIBA_REMOTE` replaces that command, with `{host}` where the machine's name goes, as in
   `ssh -p 2222 {host} .cargo/bin/wait-arriba`.
+- `--on sprite:NAME` checks a Fly.io sprite through `fly sprites exec`. A sprite pauses its processes
+  seconds after its last session closes, so the wait holds one open until it ends. Pass `--timeout`,
+  since an awake sprite is billed, and start the job there with `setsid nohup`.
 - Checks go every 10 s unless `--interval` says otherwise. Once the machine has not answered for
   `--unanswered-for`, 10 minutes unless set, the wait exits 4. Time this machine was asleep does
   not count.

@@ -5,8 +5,8 @@
 [![codecov](https://codecov.io/gh/arriba-tools/wait/graph/badge.svg)](https://codecov.io/gh/arriba-tools/wait)
 
 Waits until something happens, then exits with a status that says what ended the wait. Works the same
-on Linux, macOS, and Windows, and can watch another machine over ssh. It replaces the
-`until ... sleep` loops people and coding agents write by hand.
+on Linux, macOS, and Windows, and can watch another machine over ssh, or a Fly.io sprite. It
+replaces the `until ... sleep` loops people and coding agents write by hand.
 
 ```
 wait-arriba log run.log -p 'converged|Traceback' --while-pid 4242 --timeout 6h
@@ -21,7 +21,7 @@ wait-arriba idle --on build-box --for 1m --timeout 6h
   [disk](#disk), [print](#print), [upgrade](#upgrade)
 - [Options for every wait](#options-for-every-wait)
 - [Running a command after the wait](#running-a-command-after-the-wait)
-- [Another machine](#another-machine)
+- [Another machine](#another-machine), or a [Fly.io sprite](#flyio-sprites)
 - [Exit status](#exit-status)
 - [How it measures](#how-it-measures)
 - [Use with Claude](#use-with-claude)
@@ -374,7 +374,7 @@ wait-arriba unit nightly-build.service --on build-box --timeout 24h
 
 | Option | Does |
 |--------|------|
-| `--on <HOST>` | The machine to check, over ssh |
+| `--on <HOST>` | The machine to check, over ssh, or `sprite:NAME` for a [sprite](#flyio-sprites) |
 | `--unanswered-for <DURATION>` | Exits 4 once it has not answered for this long, 10 minutes by default |
 | `--misses <N>` | Exits 4 after this many checks in a row without an answer instead |
 
@@ -390,6 +390,25 @@ The checks go through `ssh -o BatchMode=yes -o ConnectTimeout=10 {host} wait-arr
 
 ```
 export WAIT_ARRIBA_REMOTE='ssh -p 2222 {host} .cargo/bin/wait-arriba'
+```
+
+### Fly.io sprites
+
+```
+wait-arriba log '~/build.log' -p '^done|error' --on sprite:my-app --timeout 3h
+```
+
+- The checks go through `fly sprites exec`, so [flyctl](https://fly.io/docs/flyctl/) must be installed
+  and logged in here.
+- A sprite pauses its processes seconds after its last session closes. A wait holds one session open,
+  so what it waits for keeps running, and closes it when the wait ends or is killed.
+- An awake sprite is billed, so give `--timeout`.
+- Start the job detached, as with `setsid nohup`. A job started in a session ends with it.
+
+Install wait-arriba on the sprite first:
+
+```
+fly sprites exec -s my-app -- sh -c 'mkdir -p ~/.local/bin && curl -fsSL https://github.com/arriba-tools/wait/releases/latest/download/wait-arriba-linux-amd64 -o ~/.local/bin/wait-arriba && chmod 755 ~/.local/bin/wait-arriba'
 ```
 
 ## Exit status
