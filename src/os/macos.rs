@@ -92,6 +92,22 @@ fn sysctl_u64(name: &CStr) -> Option<u64> {
     (status == 0 && (len == 4 || len == 8)).then_some(value)
 }
 
+pub fn boot() -> Option<String> {
+    let mut text = [0u8; 64];
+    let mut len = text.len();
+    let status = unsafe {
+        libc::sysctlbyname(
+            c"kern.bootsessionuuid".as_ptr(),
+            text.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    let id = CStr::from_bytes_until_nul(&text).ok()?.to_str().ok()?;
+    (status == 0 && !id.is_empty()).then(|| id.to_string())
+}
+
 /// Each CPU is its own core, since Apple silicon has no hyperthreads. The kernel numbers the
 /// slowest kind of core first, so CPUs are dealt out from the last performance level to the first.
 /// Intel Macs do not say which CPUs share a core.

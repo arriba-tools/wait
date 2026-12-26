@@ -11,7 +11,7 @@ use crate::http::{Answer, HttpQuery, Reply, is_local};
 use crate::probe::{LogQuery, Probes, ProcQuery, Snapshot, UnitQuery};
 use crate::stats::{Core, Counters, Kind, Load, Usage, gpu_use};
 use crate::units::{Amount, bytes_text, cpus_text, duration_text, share};
-use crate::wait::{Condition, Outcome, Span, Step};
+use crate::wait::{Condition, Outcome, Span, Step, pids_text};
 
 /// How long a condition has held without a break.
 #[derive(Default)]
@@ -125,6 +125,11 @@ impl Condition for Pids {
         }
     }
 
+    fn lost(&self, before: &Snapshot, _: &Snapshot) -> Option<String> {
+        let ran = self.pids.iter().filter(|pid| before.alive.contains(pid));
+        Some(pids_text(&ran.copied().collect::<Vec<_>>()))
+    }
+
     fn step(&mut self, _: Option<&Snapshot>, now: &Snapshot, _: Span) -> Result<Step> {
         let (running, exited): (Vec<u32>, Vec<u32>) =
             self.pids.iter().partition(|pid| now.alive.contains(pid));
@@ -190,6 +195,11 @@ impl Condition for Procs {
             procs: vec![self.query.clone()],
             ..Probes::default()
         }
+    }
+
+    fn lost(&self, before: &Snapshot, now: &Snapshot) -> Option<String> {
+        let ran = !before.procs_of(&self.query).is_empty() && now.procs_of(&self.query).is_empty();
+        (ran && !self.started).then(|| format!("a process matching '{}'", self.query.pattern))
     }
 
     fn step(&mut self, _: Option<&Snapshot>, now: &Snapshot, span: Span) -> Result<Step> {
@@ -369,6 +379,15 @@ impl Condition for Unit {
             units: vec![self.query.clone()],
             ..Probes::default()
         }
+    }
+
+    fn lost(&self, before: &Snapshot, now: &Snapshot) -> Option<String> {
+        let runs = |check: &Snapshot| {
+            check
+                .unit_of(&self.query)
+                .is_some_and(|unit| unit.running())
+        };
+        (runs(before) && !runs(now)).then(|| format!("unit {}", self.query.name))
     }
 
     fn step(&mut self, _: Option<&Snapshot>, now: &Snapshot, _: Span) -> Result<Step> {
@@ -1707,6 +1726,75 @@ mod tests {
         let mut answers = Script::new([Some(named), Some(script)]);
         let (ended, _) = drive(&mut wait, &Guards::default(), &mut answers, None, None);
         assert_eq!(met(ended).summary, "No process matches 'runq'");
+    }
+
+    #[test]
+    fn a_restart_is_not_taken_for_the_end_of_what_ran() {
+        let query = ProcQuery {
+            pattern: "train".into(),
+            full: false,
+        };
+        let service = UnitQuery {
+            name: "bench".into(),
+            system: false,
+        };
+        let check = |boot: &str, runs: bool| {
+            let train = Proc {
+                pid: 7,
+                name: "train".into(),
+            };
+            let state = UnitState {
+                load: "loaded".into(),
+                active: if runs { "active" } else { "inactive" }.into(),
+                ..UnitState::default()
+            };
+            Some(Snapshot {
+                boot: Some(boot.into()),
+                alive: if runs { vec![7] } else { vec![] },
+                procs: vec![(query.clone(), if runs { vec![train] } else { vec![] })],
+                units: vec![(service.clone(), state)],
+                ..Snapshot::default()
+            })
+        };
+        let pids = || Pids {
+            pids: vec![7],
+            any: false,
+        };
+        let procs = |started| Procs::new(query.clone(), started, Duration::ZERO);
+        let go = |condition: &mut dyn Condition, script: [Option<Snapshot>; 3]| {
+            let mut script = Script::new(script);
+            drive(condition, &Guards::default(), &mut script, Some(5), None).0
+        };
+        let restart = || [check("a", true), check("a", true), check("b", false)];
+        for (condition, what) in [
+            (&mut pids() as &mut dyn Condition, "process 7"),
+            (&mut procs(false), "a process matching 'train'"),
+            (&mut Unit::new(service.clone()), "unit bench"),
+        ] {
+            let ended = go(condition, restart());
+            let text = format!("the machine restarted while {what} ran");
+            assert!(
+                matches!(&ended, Ended::Stopped(why) if *why == text),
+                "{ended:?}"
+            );
+        }
+
+        // What ended before the restart did end, and what runs again after it is waited for.
+        let ended = go(
+            &mut pids(),
+            [check("a", true), check("a", false), check("b", false)],
+        );
+        met(ended);
+        let ended = go(
+            &mut procs(false),
+            [check("a", true), check("b", true), check("b", false)],
+        );
+        met(ended);
+        let ended = go(
+            &mut procs(true),
+            [check("a", false), check("b", false), check("b", true)],
+        );
+        met(ended);
     }
 
     #[test]

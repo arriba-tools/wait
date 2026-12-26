@@ -179,6 +179,9 @@ const KEEP: usize = 10;
 /// The answers to one check's probes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
+    /// What `os::boot` said. A wait-arriba from before this was read leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot: Option<String>,
     #[serde(default)]
     pub counters: Option<Counters>,
     /// The GPUs whose use can be read. A wait-arriba from before the gpu wait leaves this out.
@@ -305,6 +308,7 @@ pub fn take(probes: &Probes) -> Result<Snapshot> {
     let gpus = probes.gpus.then(|| os::gpus(probes.command_limit()));
     let counters = probes.counters.then(os::counters).transpose()?;
     Ok(Snapshot {
+        boot: os::boot(),
         counters,
         gpus,
         alive,
