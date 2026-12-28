@@ -412,9 +412,8 @@ pub struct DiskArgs {
 
 #[derive(Args)]
 pub struct PrintArgs {
-    /// A path on the disk whose space to print
-    #[arg(default_value = ".")]
-    pub path: String,
+    /// Print the disk holding this path, rather than every disk
+    pub path: Option<String>,
 
     /// How long to measure CPU and GPU use over
     #[arg(long, value_name = "DURATION", default_value = "1s", value_parser = units::duration)]

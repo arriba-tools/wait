@@ -232,6 +232,13 @@ pub fn disk(path: &Path) -> Result<Space> {
     })
 }
 
+/// Where every disk is mounted.
+pub fn mounts() -> Vec<String> {
+    // A folder on a disk may have a name that is not UTF-8.
+    let info = fs::read("/proc/self/mountinfo").unwrap_or_default();
+    parse::mounts(&String::from_utf8_lossy(&info), |at| Path::new(at).is_dir())
+}
+
 /// A restarted container keeps the boot ID, but its first process has a new start time.
 pub fn boot() -> Option<String> {
     let id = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;

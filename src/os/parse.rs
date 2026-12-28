@@ -46,6 +46,57 @@ pub fn meminfo(text: &str) -> Result<Memory> {
     Ok(Memory { total, available })
 }
 
+/// Where each disk is mounted, from /proc/self/mountinfo, with the root first whatever holds it. A
+/// disk mounted twice is listed once. Read-only and network mounts are left out, and so are single
+/// files, such as the /etc/hosts Docker mounts in a container.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn mounts(text: &str, is_folder: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut seen = Vec::new();
+    let mut found = vec!["/".to_string()];
+    for line in text.lines() {
+        // A varying number of optional fields ends at the lone dash.
+        let Some((mount, source)) = line.split_once(" - ") else {
+            continue;
+        };
+        let mount: Vec<&str> = mount.split(' ').collect();
+        let source: Vec<&str> = source.split(' ').collect();
+        let (Some(&at), Some(&options), Some(&device)) =
+            (mount.get(4), mount.get(5), source.get(1))
+        else {
+            continue;
+        };
+        let read_only = |options: &str| options.split(',').any(|o| o == "ro");
+        if at == "/" {
+            seen.push(device);
+        } else if device.starts_with("/dev/")
+            && !read_only(options)
+            && !source.get(2).is_some_and(|options| read_only(options))
+            && !seen.contains(&device)
+        {
+            let at = unescape(at);
+            if is_folder(&at) {
+                seen.push(device);
+                found.push(at);
+            }
+        }
+    }
+    found
+}
+
+/// A mount point as the kernel writes it, with spaces, tabs, newlines, and backslashes as `\040`.
+fn unescape(text: &str) -> String {
+    let mut out = text.to_string();
+    for (code, plain) in [
+        ("\\040", " "),
+        ("\\011", "\t"),
+        ("\\012", "\n"),
+        ("\\134", "\\"),
+    ] {
+        out = out.replace(code, plain);
+    }
+    out
+}
+
 /// The name, state, and parent of a process from /proc/PID/stat. The name sits in parentheses and
 /// may hold spaces and parentheses itself, so it ends at the last one.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -145,6 +196,28 @@ pub fn pci_name(ids: &str, vendor: &str, device: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mounts_lists_each_writable_disk_once() {
+        let text = "35 44 0:30 / /run rw,nosuid shared:12 - tmpfs tmpfs rw,mode=755\n\
+                    45 1 0:37 /root / rw,relatime shared:1 - btrfs /dev/nvme0n1p3 rw,subvol=/root\n\
+                    63 45 0:37 /home /home rw,relatime shared:163 - btrfs /dev/nvme0n1p3 rw\n\
+                    55 44 7:0 / /snap/bare/5 ro,nodev shared:116 - squashfs /dev/loop0 ro\n\
+                    70 45 8:17 / /media/me/My\\040Disk rw - exfat /dev/sdb1 rw\n\
+                    71 45 8:33 / /mnt/old rw - ntfs3 /dev/sdc1 ro\n\
+                    72 45 0:60 / /mnt/share rw shared:9 master:2 - nfs4 nas:/share rw\n";
+        assert_eq!(mounts(text, |_| true), ["/", "/media/me/My Disk"]);
+    }
+
+    #[test]
+    fn mounts_lists_the_root_of_a_container_and_its_volumes() {
+        let text = "900 800 0:55 / / rw,relatime master:1 - overlay overlay rw,lowerdir=/a\n\
+                    901 900 8:2 /hosts /etc/hosts rw,relatime - ext4 /dev/sda2 rw\n\
+                    902 900 8:2 /vol /data rw,relatime - ext4 /dev/sda2 rw\n";
+        let is_folder = |at: &str| at != "/etc/hosts";
+        assert_eq!(mounts(text, is_folder), ["/", "/data"]);
+        assert_eq!(mounts("", is_folder), ["/"]);
+    }
 
     #[test]
     fn proc_stat_reads_each_cpu_and_skips_the_total() {
