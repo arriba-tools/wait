@@ -8,6 +8,7 @@
 //! - `alive(pid)`, whether a process is still running
 //! - `boot()`, text that changes when the machine or container restarts, or None where it is unknown
 //! - `disk(path)`, the size of the disk holding a path and the space left on it
+//! - `mounts()`, the path of every disk this machine can write to, without network drives
 //! - `PidWatch`, which sleeps until a watched process exits
 
 use std::path::PathBuf;

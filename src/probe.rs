@@ -70,6 +70,9 @@ pub struct Probes {
     /// Paths whose disk's space to read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disks: Vec<String>,
+    /// Read the space on every disk.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub every_disk: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<LogQuery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -203,6 +206,9 @@ pub struct Snapshot {
     pub files: Vec<(String, bool)>,
     #[serde(default)]
     pub disks: Vec<(String, Space)>,
+    /// The space on every disk, by where it is mounted. An older wait-arriba leaves this out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every_disk: Option<Vec<(String, Space)>>,
     #[serde(default)]
     pub log: Option<LogRead>,
     #[serde(default)]
@@ -302,6 +308,7 @@ pub fn take(probes: &Probes) -> Result<Snapshot> {
         .iter()
         .map(|path| Ok((path.clone(), os::disk(&os::home_path(path))?)))
         .collect::<Result<_>>()?;
+    let every_disk = probes.every_disk.then(every_disk);
     let log = probes.log.as_ref().map(read_log).transpose()?;
     let http = probes.http.as_ref();
     let http = http.map(|query| http::ask(query, probes.command_limit()));
@@ -318,9 +325,16 @@ pub fn take(probes: &Probes) -> Result<Snapshot> {
         containers,
         files,
         disks,
+        every_disk,
         log,
         http,
     })
+}
+
+/// The space on each disk. One unplugged since it was listed, or with no card in it, is left out.
+fn every_disk() -> Vec<(String, Space)> {
+    let space = |at: String| Some((at.clone(), os::disk(at.as_ref()).ok()?));
+    os::mounts().into_iter().filter_map(space).collect()
 }
 
 /// A process and its ancestors.

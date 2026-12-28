@@ -496,6 +496,34 @@ fn cmdline(pid: u32) -> Option<String> {
     super::parse::procargs2(&buf[..size])
 }
 
+/// Where every disk Finder shows is mounted, with the root first. Read-only volumes, such as mounted
+/// disk images, and network drives are left out.
+pub fn mounts() -> Vec<String> {
+    let mut found = vec!["/".to_string()];
+    let count = unsafe { libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT) };
+    let mut list: Vec<libc::statfs> = vec![unsafe { zeroed() }; count.max(0) as usize];
+    let size = std::mem::size_of_val(list.as_slice()) as libc::c_int;
+    let count = unsafe { libc::getfsstat(list.as_mut_ptr(), size, libc::MNT_NOWAIT) };
+    list.truncate(count.max(0) as usize);
+    let hidden = (libc::MNT_DONTBROWSE | libc::MNT_RDONLY) as u32;
+    let text = |chars: &[c_char]| {
+        let text = unsafe { CStr::from_ptr(chars.as_ptr()) };
+        text.to_string_lossy().into_owned()
+    };
+    for stat in &list {
+        let local = stat.f_flags & libc::MNT_LOCAL as u32 != 0;
+        let at = text(&stat.f_mntonname);
+        if local
+            && stat.f_flags & hidden == 0
+            && at != "/"
+            && text(&stat.f_mntfromname).starts_with("/dev/")
+        {
+            found.push(at);
+        }
+    }
+    found
+}
+
 /// The space on the disk holding `path`, from statfs, whose block counts are 64 bits wide where
 /// statvfs's are 32.
 pub fn disk(path: &Path) -> Result<Space> {

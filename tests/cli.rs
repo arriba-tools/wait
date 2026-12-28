@@ -463,9 +463,16 @@ fn print_reports_the_disk_holding_a_path() {
     assert!((0.0..=100.0).contains(&percent), "{disk}");
 
     let output = wait_arriba(&["print", "--interval", "100ms", "--json"]);
-    assert_eq!(json(&output)["disk"]["path"], ".");
+    let doc = json(&output);
+    assert_eq!(doc["disk"]["path"], ".");
+    let disks = doc["disks"].as_array().unwrap();
+    let root = if cfg!(windows) { "C:\\" } else { "/" };
+    assert!(disks.iter().any(|disk| disk["path"] == root), "{disks:?}");
+    let text = stdout(&wait_arriba(&["print", "--interval", "100ms"]));
+    assert!(text.contains(&format!("%), on {root}\n")), "{text}");
+    assert_eq!(text.matches("\nDisk    ").count(), disks.len(), "{text}");
     let text = stdout(&wait_arriba(&["print", &there, "--interval", "100ms"]));
-    assert!(text.contains("\nDisk    "), "{text}");
+    assert_eq!(text.matches("\nDisk    ").count(), 1, "{text}");
     assert!(text.contains(&format!("%), on {there}\n")), "{text}");
 
     let missing = path(&dir.path().join("missing"));
@@ -489,6 +496,7 @@ fn print_leaves_out_a_disk_the_other_machine_did_not_report() {
     let output = print(&["--json"]);
     assert_eq!(code(&output), 0, "{output:?}");
     assert!(json(&output)["disk"].is_null());
+    assert!(json(&output)["disks"].is_null());
     assert!(!stdout(&print(&[])).contains("Disk"));
 }
 

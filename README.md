@@ -312,14 +312,16 @@ wait-arriba disk /data --available-below 20GiB --while-pid 4242 --timeout 24h --
 wait-arriba print [PATH] [OPTIONS]
 ```
 
-Prints the CPU, memory, disk, and GPU numbers the waits compare against, and exits. The disk is the
-one that holds `PATH`, the current folder by default.
+Prints the CPU, memory, disk, and GPU numbers the waits compare against, and exits. It lists every
+disk, or with `PATH` only the one holding that path. Network drives, read-only disks, and on Windows
+disks without a drive letter are listed only by `PATH`.
 
 ```
 $ wait-arriba print
 CPU     72.7% busy over 1s, 10 CPUs in 10 cores
 Memory  26.4 GiB used of 32.0 GiB (82.6%), 5.6 GiB available
-Disk    34.1 GiB available of 926.3 GiB (3.7%), on .
+Disk    34.1 GiB available of 926.3 GiB (3.7%), on /
+Disk    112.6 GiB available of 238.4 GiB (47.2%), on /Volumes/Backup
 GPU     84.0% busy, Apple M5
 
 Core  CPUs  Kind         Busy
@@ -329,9 +331,11 @@ Core  CPUs  Kind         Busy
 ```
 
 `--json` lists each GPU under `gpus` with its `name`, `busy_percent`, and `memory`, which is `null`
-for one that shares the machine's memory. `gpus` is empty when none can be read. `disk` has its
-`path`, `total`, `available`, and `available_percent`, and is `null` on a filesystem that reports no
-size, such as `/proc`. Both are `null` when the `--on` machine has a wait-arriba too old to say.
+for one that shares the machine's memory. `gpus` is empty when none can be read.
+
+`disks` lists every disk with its `path`, `total`, `available`, and `available_percent`. `disk` is
+the one holding `PATH`, or the current folder, and is `null` on a filesystem that reports no size,
+such as `/proc`. Each of the three is `null` when the `--on` machine has a wait-arriba too old to say.
 
 ### upgrade
 

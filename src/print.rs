@@ -27,10 +27,12 @@ pub fn run(args: &PrintArgs, json: bool) -> Result<()> {
         Some(host) => Box::new(Remote::new(host)?),
         None => Box::new(Local::default()),
     };
+    let path = args.path.as_deref().unwrap_or(".");
     let probes = Probes {
         counters: true,
         gpus: true,
-        disks: vec![args.path.clone()],
+        disks: vec![path.to_string()],
+        every_disk: true,
         ..Probes::default()
     };
     let first = source.take(&probes)?;
@@ -45,14 +47,30 @@ pub fn run(args: &PrintArgs, json: bool) -> Result<()> {
     let before = first.gpus.unwrap_or_default();
     let gpus = second.gpus.as_ref().map(|now| gpu_use(&before, now));
     // A filesystem such as /proc reports no size.
-    let disk = second.disk_of(&args.path).filter(|space| space.total > 0);
+    let sized = |disks: &[Disk]| {
+        let sized = disks.iter().filter(|(_, space)| space.total > 0);
+        sized.cloned().collect::<Vec<_>>()
+    };
+    let disks = Disks {
+        one: sized(&second.disks),
+        every: second.every_disk.as_deref().map(sized),
+    };
     match json {
-        true => print_json(&report(args, counters, &usage, disk, gpus.as_deref())),
+        true => print_json(&report(args, counters, &usage, &disks, gpus.as_deref())),
         false => {
-            println!("{}", text(args, counters, &usage, disk, gpus.as_deref()));
+            println!("{}", text(args, counters, &usage, &disks, gpus.as_deref()));
             Ok(())
         }
     }
+}
+
+/// Where a disk is mounted, or a path on it, and its space.
+type Disk = (String, Space);
+
+struct Disks {
+    /// The disk holding the path asked about, empty when its space is not known.
+    one: Vec<Disk>,
+    every: Option<Vec<Disk>>,
 }
 
 fn round(value: f64) -> f64 {
@@ -68,11 +86,20 @@ fn memory_report(memory: &Memory) -> serde_json::Value {
     })
 }
 
+fn disk_report((path, space): &Disk) -> serde_json::Value {
+    json!({
+        "path": path,
+        "total": space.total,
+        "available": space.available,
+        "available_percent": round(share(space.available, space.total)),
+    })
+}
+
 fn report(
     args: &PrintArgs,
     counters: &Counters,
     usage: &Usage,
-    disk: Option<&Space>,
+    disks: &Disks,
     gpus: Option<&[(&Gpu, f64)]>,
 ) -> serde_json::Value {
     let gpus = gpus.map(|gpus| {
@@ -99,12 +126,8 @@ fn report(
             "busy_percent": core.cpus.iter().map(|&cpu| round(usage.cpu(cpu))).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
         "memory": memory_report(&counters.memory),
-        "disk": disk.map(|space| json!({
-            "path": args.path,
-            "total": space.total,
-            "available": space.available,
-            "available_percent": round(share(space.available, space.total)),
-        })),
+        "disk": disks.one.first().map(disk_report),
+        "disks": disks.every.as_ref().map(|every| every.iter().map(disk_report).collect::<Vec<_>>()),
         "gpus": gpus,
     })
 }
@@ -113,7 +136,7 @@ fn text(
     args: &PrintArgs,
     counters: &Counters,
     usage: &Usage,
-    disk: Option<&Space>,
+    disks: &Disks,
     gpus: Option<&[(&Gpu, f64)]>,
 ) -> String {
     let memory = counters.memory;
@@ -135,13 +158,17 @@ fn text(
         share(memory.used(), memory.total),
         bytes_text(memory.available)
     );
-    if let Some(space) = disk {
+    let shown = match (&args.path, &disks.every) {
+        (None, Some(every)) => every,
+        _ => &disks.one,
+    };
+    for (path, space) in shown {
         out += &format!(
             "Disk    {} available of {} ({:.1}%), on {}\n",
             bytes_text(space.available),
             bytes_text(space.total),
             share(space.available, space.total),
-            args.path
+            path
         );
     }
     for (gpu, busy) in gpus.unwrap_or_default() {
