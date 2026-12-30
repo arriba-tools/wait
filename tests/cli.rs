@@ -450,6 +450,22 @@ fn print_reports_cpu_and_memory() {
 }
 
 #[test]
+fn print_and_the_battery_wait_agree_on_whether_there_is_a_battery() {
+    let doc = json(&wait_arriba(&["print", "--interval", "100ms", "--json"]));
+    let text = stdout(&wait_arriba(&["print", "--interval", "100ms"]));
+    let output = wait_arriba(&["battery", "--below=100%", "--for=0s", "--timeout=100ms"]);
+    let battery = &doc["battery"];
+    assert_eq!(text.contains("\nBattery "), !battery.is_null(), "{text}");
+    if battery.is_null() {
+        assert_eq!(code(&output), 1, "{output:?}");
+        return;
+    }
+    let percent = battery["percent"].as_f64().unwrap();
+    assert!((0.0..=100.0).contains(&percent), "{battery}");
+    assert!([0, 3].contains(&code(&output)), "{output:?}");
+}
+
+#[test]
 fn print_reports_the_disk_holding_a_path() {
     let dir = tempfile::tempdir().unwrap();
     let there = path(dir.path());

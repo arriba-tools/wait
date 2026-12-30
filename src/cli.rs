@@ -7,7 +7,7 @@ use crate::units::{self, Amount, Statuses};
 #[derive(Parser)]
 #[command(
     name = "wait-arriba",
-    about = "Wait for log lines, files, processes, Docker containers, URLs, idle cores, and CPU, GPU, memory, and disk space thresholds, here or on another machine",
+    about = "Wait for log lines, files, processes, Docker containers, URLs, idle cores, and CPU, GPU, memory, disk space, and battery thresholds, here or on another machine",
     version,
     after_help = EXIT_STATUS
 )]
@@ -65,7 +65,9 @@ pub enum Command {
     Gpu(GpuArgs),
     /// Wait for the available space on a disk to cross a threshold and stay there
     Disk(DiskArgs),
-    /// Print the CPU, memory, disk, and GPU numbers the waits compare against
+    /// Wait for the battery's charge to cross a threshold and stay there
+    Battery(BatteryArgs),
+    /// Print the CPU, memory, disk, GPU, and battery numbers the waits compare against
     Print(PrintArgs),
     /// Replace wait-arriba with its latest release, then export the installed skills again
     Upgrade(UpgradeArgs),
@@ -403,6 +405,25 @@ pub struct DiskArgs {
     pub available_above: Option<Amount>,
 
     /// How long the space must stay there
+    #[arg(long = "for", value_name = "DURATION", default_value = "10s", value_parser = units::duration)]
+    pub hold: Duration,
+
+    #[command(flatten)]
+    pub common: Common,
+}
+
+#[derive(Args)]
+#[command(group(ArgGroup::new("limit").required(true).args(["below", "above"])))]
+pub struct BatteryArgs {
+    /// Wait for less charge than this share of a full battery
+    #[arg(long, value_name = "PERCENT", value_parser = units::percent)]
+    pub below: Option<f64>,
+
+    /// Wait for more charge than this share
+    #[arg(long, value_name = "PERCENT", value_parser = units::percent)]
+    pub above: Option<f64>,
+
+    /// How long the charge must stay there
     #[arg(long = "for", value_name = "DURATION", default_value = "10s", value_parser = units::duration)]
     pub hold: Duration,
 

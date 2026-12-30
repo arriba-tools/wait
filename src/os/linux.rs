@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use super::{ProcInfo, parse};
 use crate::exec::run_with_limit;
-use crate::stats::{Core, Counters, CpuTime, Gpu, Kind, Load, Memory, Space, group_cores};
+use crate::stats::{Core, Counters, CpuTime, Gpu, Kind, Load, Memory, Power, Space, group_cores};
 use crate::units::cpu_list;
 
 pub fn counters() -> Result<Counters> {
@@ -230,6 +230,20 @@ pub fn disk(path: &Path) -> Result<Space> {
         total: stat.f_blocks as u64 * block,
         available: stat.f_bavail as u64 * block,
     })
+}
+
+pub fn power() -> Power {
+    let entries = fs::read_dir("/sys/class/power_supply");
+    let supply = |entry: std::io::Result<fs::DirEntry>| {
+        let path = entry.ok()?.path();
+        let kind = fs::read_to_string(path.join("type")).ok()?;
+        // A battery's serial number may not be UTF-8.
+        let fields = fs::read(path.join("uevent")).ok()?;
+        let fields = String::from_utf8_lossy(&fields).into_owned();
+        Some((kind.trim().to_string(), fields))
+    };
+    let supplies = entries.into_iter().flatten().filter_map(supply);
+    parse::power(&supplies.collect::<Vec<_>>())
 }
 
 /// Where every disk is mounted.

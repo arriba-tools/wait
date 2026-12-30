@@ -34,6 +34,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows_sys::Win32::System::SystemInformation::{
     GetLogicalProcessorInformationEx, GlobalMemoryStatusEx, MEMORYSTATUSEX, RelationProcessorCore,
     SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
@@ -48,7 +49,9 @@ use windows_sys::Win32::System::WindowsProgramming::{
 };
 
 use super::ProcInfo;
-use crate::stats::{Core, Counters, CpuTime, Gpu, Kind, Load, Memory, Space, group_cores};
+use crate::stats::{
+    Battery, Core, Counters, CpuTime, Gpu, Kind, Load, Memory, Power, Space, group_cores,
+};
 
 pub fn counters() -> Result<Counters> {
     let cpus = cpu_times()?;
@@ -416,6 +419,25 @@ fn read_only(root: &[u16]) -> bool {
         )
     };
     read != 0 && flags & FILE_READ_ONLY_VOLUME != 0
+}
+
+pub fn power() -> Power {
+    /// Set in `BatteryFlag` while the battery charges, and on a machine that has none.
+    const CHARGING: u8 = 8;
+    const NO_BATTERY: u8 = 128;
+    const UNKNOWN: u8 = 255;
+    let mut status = SYSTEM_POWER_STATUS::default();
+    let read = unsafe { GetSystemPowerStatus(&mut status) } != 0;
+    let flags = status.BatteryFlag;
+    let known =
+        read && flags != UNKNOWN && flags & NO_BATTERY == 0 && status.BatteryLifePercent != UNKNOWN;
+    Power {
+        plugged_in: read && status.ACLineStatus == 1,
+        battery: known.then(|| Battery {
+            percent: f64::from(status.BatteryLifePercent),
+            charging: flags & CHARGING != 0,
+        }),
+    }
 }
 
 pub fn boot() -> Option<String> {

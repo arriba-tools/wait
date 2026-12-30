@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use super::ProcInfo;
-use crate::stats::{Core, Counters, CpuTime, Gpu, Kind, Load, Memory, Space};
+use crate::stats::{Battery, Core, Counters, CpuTime, Gpu, Kind, Load, Memory, Power, Space};
 
 unsafe extern "C" {
     fn mach_host_self() -> libc::mach_port_t;
@@ -166,6 +166,8 @@ unsafe extern "C" {
     fn CFDictionaryGetTypeID() -> usize;
     fn CFNumberGetTypeID() -> usize;
     fn CFStringGetTypeID() -> usize;
+    fn CFBooleanGetTypeID() -> usize;
+    fn CFBooleanGetValue(boolean: *const c_void) -> u8;
     fn CFArrayGetCount(array: *const c_void) -> isize;
     fn CFArrayGetValueAtIndex(array: *const c_void, index: isize) -> *const c_void;
     fn CFDictionaryGetValue(dictionary: *const c_void, key: *const c_void) -> *const c_void;
@@ -304,6 +306,10 @@ unsafe extern "C" {
         allocator: *const c_void,
         options: u32,
     ) -> *const c_void;
+    fn IOPSCopyPowerSourcesInfo() -> *const c_void;
+    fn IOPSCopyPowerSourcesList(info: *const c_void) -> *const c_void;
+    fn IOPSGetPowerSourceDescription(info: *const c_void, source: *const c_void) -> *const c_void;
+    fn IOPSGetProvidingPowerSourceType(info: *const c_void) -> *const c_void;
 }
 
 const UTF8: u32 = 0x0800_0100;
@@ -382,18 +388,59 @@ fn accelerator(service: u32) -> Option<Gpu> {
 }
 
 fn utilization(statistics: &Owned) -> Option<f64> {
-    let key = Owned::text(c"Device Utilization %")?;
-    let mut percent = 0f64;
-    unsafe {
-        if CFGetTypeID(statistics.0) != CFDictionaryGetTypeID() {
+    number(entry(statistics.0, c"Device Utilization %")?)
+}
+
+/// The value at `key`, if `dictionary` is a Core Foundation dictionary that has one.
+fn entry(dictionary: *const c_void, key: &CStr) -> Option<*const c_void> {
+    let key = Owned::text(key)?;
+    let value = unsafe {
+        if dictionary.is_null() || CFGetTypeID(dictionary) != CFDictionaryGetTypeID() {
             return None;
         }
-        let value = CFDictionaryGetValue(statistics.0, key.0);
-        let read = !value.is_null()
-            && CFGetTypeID(value) == CFNumberGetTypeID()
-            && CFNumberGetValue(value, CF_NUMBER_DOUBLE, (&raw mut percent).cast()) != 0;
-        read.then_some(percent)
+        CFDictionaryGetValue(dictionary, key.0)
+    };
+    (!value.is_null()).then_some(value)
+}
+
+/// A Core Foundation number, if that is what `value` is.
+fn number(value: *const c_void) -> Option<f64> {
+    let mut number = 0f64;
+    let read = unsafe {
+        CFGetTypeID(value) == CFNumberGetTypeID()
+            && CFNumberGetValue(value, CF_NUMBER_DOUBLE, (&raw mut number).cast()) != 0
+    };
+    read.then_some(number)
+}
+
+pub fn power() -> Power {
+    let info = Owned::new(unsafe { IOPSCopyPowerSourcesInfo() });
+    let source = |info: &Owned| text(unsafe { IOPSGetProvidingPowerSourceType(info.0) });
+    Power {
+        plugged_in: info.as_ref().and_then(source).as_deref() == Some("AC Power"),
+        battery: info.as_ref().and_then(battery),
     }
+}
+
+fn battery(info: &Owned) -> Option<Battery> {
+    let sources = Owned::new(unsafe { IOPSCopyPowerSourcesList(info.0) })?;
+    let count = unsafe { CFArrayGetCount(sources.0) };
+    let mut described = (0..count).map(|index| unsafe {
+        IOPSGetPowerSourceDescription(info.0, CFArrayGetValueAtIndex(sources.0, index))
+    });
+    // An uninterruptible power supply is listed too.
+    let own = described.find(|&source| {
+        entry(source, c"Type").and_then(text).as_deref() == Some("InternalBattery")
+    })?;
+    let left = number(entry(own, c"Current Capacity")?)?;
+    let full = number(entry(own, c"Max Capacity")?)?;
+    let charging = entry(own, c"Is Charging").is_some_and(|value| unsafe {
+        CFGetTypeID(value) == CFBooleanGetTypeID() && CFBooleanGetValue(value) != 0
+    });
+    (full > 0.0).then(|| Battery {
+        percent: left * 100.0 / full,
+        charging,
+    })
 }
 
 /// The BSD info of a process, which carries its parent, name, and state.

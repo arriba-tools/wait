@@ -18,7 +18,7 @@ wait-arriba idle --on build-box --for 1m --timeout 6h
 - [Install](#install)
 - [Commands](#commands): [log](#log), [file](#file), [pid](#pid), [proc](#proc), [unit](#unit),
   [docker](#docker), [http](#http), [idle](#idle), [cores](#cores), [cpu](#cpu), [mem](#mem), [gpu](#gpu),
-  [disk](#disk), [print](#print), [upgrade](#upgrade)
+  [disk](#disk), [battery](#battery), [print](#print), [upgrade](#upgrade)
 - [Options for every wait](#options-for-every-wait)
 - [Running a command after the wait](#running-a-command-after-the-wait)
 - [Another machine](#another-machine), or a [Fly.io sprite](#flyio-sprites)
@@ -52,10 +52,11 @@ cargo install --git https://github.com/arriba-tools/wait
 | [`mem`](#mem) | Memory goes above or below an amount |
 | [`gpu`](#gpu) | GPU use goes above or below a share |
 | [`disk`](#disk) | Disk space goes above or below an amount |
+| [`battery`](#battery) | The battery's charge goes above or below a share |
 
 | Command | Does |
 |---------|------|
-| [`print`](#print) | Prints the CPU, memory, disk, and GPU numbers the waits compare against |
+| [`print`](#print) | Prints the CPU, memory, disk, GPU, and battery numbers the waits compare against |
 | [`upgrade`](#upgrade) | Installs the latest release |
 
 Every wait takes the [same options](#options-for-every-wait), such as `--timeout` and `--on`, and can
@@ -306,15 +307,36 @@ It checks the disk that holds `PATH`, the current folder by default. Stop a job 
 wait-arriba disk /data --available-below 20GiB --while-pid 4242 --timeout 24h -- kill 4242
 ```
 
+### battery
+
+```
+wait-arriba battery <--below <PERCENT> | --above <PERCENT>> [OPTIONS]
+```
+
+| Option | Does |
+|--------|------|
+| `--below <PERCENT>` | Waits for less charge than this share of a full battery |
+| `--above <PERCENT>` | Waits for more charge than this share |
+| `--for <DURATION>` | How long the charge must stay there, 10 s by default |
+
+Stop a job before it drains the battery:
+
+```
+wait-arriba battery --below 20% --while-pid 4242 --timeout 24h -- kill 4242
+```
+
+Several batteries in one machine count as one, by their size. The wait fails at once on a machine
+with no battery.
+
 ### print
 
 ```
 wait-arriba print [PATH] [OPTIONS]
 ```
 
-Prints the CPU, memory, disk, and GPU numbers the waits compare against, and exits. It lists every
-disk, or with `PATH` only the one holding that path. Network drives, read-only disks, and on Windows
-disks without a drive letter are listed only by `PATH`.
+Prints the CPU, memory, disk, GPU, and battery numbers the waits compare against, and exits. It lists
+every disk, or with `PATH` only the one holding that path. Network drives, read-only disks, and on
+Windows disks without a drive letter are listed only by `PATH`.
 
 ```
 $ wait-arriba print
@@ -323,6 +345,7 @@ Memory  26.4 GiB used of 32.0 GiB (82.6%), 5.6 GiB available
 Disk    34.1 GiB available of 926.3 GiB (3.7%), on /
 Disk    112.6 GiB available of 238.4 GiB (47.2%), on /Volumes/Backup
 GPU     84.0% busy, Apple M5
+Battery 63.0% left, on battery power
 
 Core  CPUs  Kind         Busy
 0     0     efficiency   100%
@@ -335,7 +358,10 @@ for one that shares the machine's memory. `gpus` is empty when none can be read.
 
 `disks` lists every disk with its `path`, `total`, `available`, and `available_percent`. `disk` is
 the one holding `PATH`, or the current folder, and is `null` on a filesystem that reports no size,
-such as `/proc`. Each of the three is `null` when the `--on` machine has a wait-arriba too old to say.
+such as `/proc`.
+
+`battery` holds `percent`, `charging`, and `plugged_in`, and is `null` on a machine with no battery.
+Each of the four is `null` when the `--on` machine has a wait-arriba too old to say.
 
 ### upgrade
 
@@ -442,6 +468,7 @@ fly sprites exec -s my-app -- sh -c 'mkdir -p ~/.local/bin && curl -fsSL https:/
 | Available memory | `MemAvailable` | Total less app, wired, and compressed memory, as Activity Monitor counts it | `GlobalMemoryStatusEx` |
 | GPU use | [By driver](#gpus) | Time awake, or IOKit's `Device Utilization %` on Intel Macs | `D3DKMTQueryStatistics`, for the busiest engine |
 | Disk space | `statvfs` | `statfs` | `GetDiskFreeSpaceExW` |
+| Battery | `/sys/class/power_supply` | `IOPSCopyPowerSourcesInfo` | `GetSystemPowerStatus` |
 | Processes | `/proc` | `libproc`, and `KERN_PROCARGS2` for command lines | Toolhelp, and the process's command line |
 | Process exit | pidfd | kqueue | Process handle |
 
@@ -499,7 +526,7 @@ Add this line to `~/.claude/CLAUDE.md` so Claude Code reaches for `wait-arriba` 
 sleep loop:
 
 ```
-* Use `wait-arriba` whenever a task waits for something, such as a log line, a file, a process or systemd unit ending, a Docker container, a URL, an idle core or machine, or a CPU, GPU, memory, or disk space threshold, here or on another machine, rather than a sleep loop. Run `wait-arriba --skill` for a guide to the commands.
+* Use `wait-arriba` whenever a task waits for something, such as a log line, a file, a process or systemd unit ending, a Docker container, a URL, an idle core or machine, or a CPU, GPU, memory, disk space, or battery threshold, here or on another machine, rather than a sleep loop. Run `wait-arriba --skill` for a guide to the commands.
 ```
 
 ## Development

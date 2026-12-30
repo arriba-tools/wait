@@ -1,5 +1,6 @@
 //! The counters the CPU and memory waits compare against: CPU time per logical CPU, the cores
-//! those CPUs belong to, and memory. Also GPUs, and the space on a disk, for the waits on those.
+//! those CPUs belong to, and memory. Also GPUs, the space on a disk, and the battery, for the waits on
+//! those.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -46,6 +47,23 @@ impl Memory {
 pub struct Space {
     pub total: u64,
     pub available: u64,
+}
+
+/// What the machine runs on.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Power {
+    pub plugged_in: bool,
+    /// None on a machine without one.
+    pub battery: Option<Battery>,
+}
+
+/// The machine's own battery, or all of them together when it has more than one.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Battery {
+    /// The charge left, as a percentage of what it holds when full.
+    pub percent: f64,
+    /// False on a machine that is plugged in but holds the charge where it is.
+    pub charging: bool,
 }
 
 /// What a GPU's driver says of how busy it is.

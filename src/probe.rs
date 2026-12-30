@@ -15,7 +15,7 @@ use crate::docker::{self, ContainerState};
 use crate::exec::{CannotRun, run_with_limit};
 use crate::http::{self, Answer, HttpQuery};
 use crate::os;
-use crate::stats::{Counters, Gpu, Space};
+use crate::stats::{Counters, Gpu, Power, Space};
 
 /// Processes whose name, or whole command line with `full`, matches a regular expression.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -73,6 +73,8 @@ pub struct Probes {
     /// Read the space on every disk.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub every_disk: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub power: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<LogQuery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -209,6 +211,9 @@ pub struct Snapshot {
     /// The space on every disk, by where it is mounted. An older wait-arriba leaves this out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub every_disk: Option<Vec<(String, Space)>>,
+    /// A wait-arriba from before the battery wait leaves this out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power: Option<Power>,
     #[serde(default)]
     pub log: Option<LogRead>,
     #[serde(default)]
@@ -309,6 +314,7 @@ pub fn take(probes: &Probes) -> Result<Snapshot> {
         .map(|path| Ok((path.clone(), os::disk(&os::home_path(path))?)))
         .collect::<Result<_>>()?;
     let every_disk = probes.every_disk.then(every_disk);
+    let power = probes.power.then(os::power);
     let log = probes.log.as_ref().map(read_log).transpose()?;
     let http = probes.http.as_ref();
     let http = http.map(|query| http::ask(query, probes.command_limit()));
@@ -326,6 +332,7 @@ pub fn take(probes: &Probes) -> Result<Snapshot> {
         files,
         disks,
         every_disk,
+        power,
         log,
         http,
     })
@@ -359,7 +366,7 @@ fn is_waiter(proc: &os::ProcInfo) -> bool {
 
 /// A command line that calls wait-arriba. The subcommand after the name tells a call from a path such
 /// as /src/wait-arriba/bench.py.
-const CALL: &str = r#"wait-arriba(\.exe)?['"]?\s+(--json\s+)?['"]?(log|file|pid|proc|unit|docker|http|cores|idle|cpu|mem|gpu|disk)['"]?\s"#;
+const CALL: &str = r#"wait-arriba(\.exe)?['"]?\s+(--json\s+)?['"]?(log|file|pid|proc|unit|docker|http|cores|idle|cpu|mem|gpu|disk|battery)['"]?\s"#;
 
 /// The processes that match only because of a wait: `me` and its ancestors, every other
 /// wait-arriba, and the shells whose command lines hold the wait.
