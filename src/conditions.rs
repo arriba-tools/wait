@@ -1116,6 +1116,62 @@ impl Condition for Disk {
     }
 }
 
+/// The charge left in the machine's battery.
+pub struct Battery {
+    limit: Threshold,
+    pub need: Duration,
+    held: Held,
+}
+
+impl Battery {
+    pub fn new(above: bool, limit: f64, need: Duration) -> Battery {
+        let amount = Amount::Percent(limit);
+        Battery {
+            limit: Threshold { above, amount },
+            need,
+            held: Held::default(),
+        }
+    }
+}
+
+impl Condition for Battery {
+    fn describe(&self) -> String {
+        format!("battery {}{}", self.limit, for_text(self.need))
+    }
+
+    fn probes(&self) -> Probes {
+        Probes {
+            power: true,
+            ..Probes::default()
+        }
+    }
+
+    fn step(&mut self, before: Option<&Snapshot>, now: &Snapshot, span: Span) -> Result<Step> {
+        let Some(power) = &now.power else {
+            bail!(
+                "The check returned no battery, so the wait-arriba answering it may be older than this one"
+            );
+        };
+        let Some(battery) = power.battery else {
+            if before.is_none() {
+                bail!("The machine has no battery whose charge can be read");
+            }
+            self.held = Held::default();
+            return Ok(Step::Waiting("no battery reading".into()));
+        };
+        let held = self.limit.holds(battery.percent);
+        let level = pct(battery.percent);
+        if !self.held.note_at(held, span, self.need) {
+            return Ok(Step::Waiting(format!("battery at {level}")));
+        }
+        Ok(Step::Met(Outcome {
+            summary: format!("Battery at {level}, {}{}", self.limit, for_text(self.need)),
+            detail: json!({ "battery": battery }),
+            ..Outcome::default()
+        }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1454,6 +1510,54 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("reports no size"), "{err}");
+    }
+
+    /// A check that finds the battery at `percent`, or none.
+    fn battery_at(percent: Option<f64>) -> Option<Snapshot> {
+        let battery = percent.map(|percent| crate::stats::Battery {
+            percent,
+            charging: false,
+        });
+        let plugged_in = false;
+        Some(Snapshot {
+            power: Some(crate::stats::Power {
+                plugged_in,
+                battery,
+            }),
+            ..Snapshot::default()
+        })
+    }
+
+    #[test]
+    fn a_battery_wait_compares_the_charge_and_holds() {
+        let levels = [Some(21.0), Some(20.0), Some(19.0), None, Some(19.0)];
+        let levels = levels.into_iter().chain([Some(18.0), Some(18.0)]);
+        let mut script = Script::new(levels.map(battery_at));
+        let mut low = Battery::new(false, 20.0, Duration::from_secs(2));
+        let (ended, waited) = drive(&mut low, &Guards::default(), &mut script, None, None);
+        let met = met(ended);
+        assert_eq!(met.summary, "Battery at 18.0%, below 20% for 2s");
+        // The check with no reading, at 3 s, starts the count again.
+        assert_eq!(waited, Duration::from_secs(6));
+        assert_eq!(
+            met.detail,
+            json!({ "battery": { "percent": 18.0, "charging": false } })
+        );
+        assert!(script.asked[0].power);
+    }
+
+    #[test]
+    fn a_battery_wait_fails_where_no_battery_can_be_read() {
+        let failure = |now: Option<Snapshot>| {
+            let start = Span {
+                from: Duration::ZERO,
+                to: Duration::ZERO,
+            };
+            let step = Battery::new(true, 80.0, Duration::ZERO).step(None, &now.unwrap(), start);
+            step.err().unwrap().to_string()
+        };
+        assert!(failure(battery_at(None)).contains("no battery whose charge"));
+        assert!(failure(Some(Snapshot::default())).contains("may be older"));
     }
 
     #[test]

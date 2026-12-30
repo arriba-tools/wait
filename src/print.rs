@@ -1,4 +1,4 @@
-//! The print command: the CPU, memory, disk, and GPU numbers the waits compare against.
+//! The print command: the CPU, memory, disk, GPU, and battery numbers the waits compare against.
 
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -7,7 +7,7 @@ use crate::cli::PrintArgs;
 use crate::output::{print_json, table};
 use crate::probe::{self, Probes};
 use crate::remote::Remote;
-use crate::stats::{Counters, Gpu, Kind, Memory, Space, Usage, gpu_use};
+use crate::stats::{Counters, Gpu, Kind, Memory, Power, Space, Usage, gpu_use};
 use crate::units::{bytes_text, cpus_text, duration_text, share};
 use crate::wait::{Local, Source};
 
@@ -33,6 +33,7 @@ pub fn run(args: &PrintArgs, json: bool) -> Result<()> {
         gpus: true,
         disks: vec![path.to_string()],
         every_disk: true,
+        power: true,
         ..Probes::default()
     };
     let first = source.take(&probes)?;
@@ -55,10 +56,12 @@ pub fn run(args: &PrintArgs, json: bool) -> Result<()> {
         one: sized(&second.disks),
         every: second.every_disk.as_deref().map(sized),
     };
+    let power = second.power.as_ref();
+    let gpus = gpus.as_deref();
     match json {
-        true => print_json(&report(args, counters, &usage, &disks, gpus.as_deref())),
+        true => print_json(&report(args, counters, &usage, &disks, gpus, power)),
         false => {
-            println!("{}", text(args, counters, &usage, &disks, gpus.as_deref()));
+            println!("{}", text(args, counters, &usage, &disks, gpus, power));
             Ok(())
         }
     }
@@ -95,12 +98,22 @@ fn disk_report((path, space): &Disk) -> serde_json::Value {
     })
 }
 
+fn battery_report(power: &Power) -> Option<serde_json::Value> {
+    let battery = power.battery?;
+    Some(json!({
+        "percent": round(battery.percent),
+        "charging": battery.charging,
+        "plugged_in": power.plugged_in,
+    }))
+}
+
 fn report(
     args: &PrintArgs,
     counters: &Counters,
     usage: &Usage,
     disks: &Disks,
     gpus: Option<&[(&Gpu, f64)]>,
+    power: Option<&Power>,
 ) -> serde_json::Value {
     let gpus = gpus.map(|gpus| {
         let gpu = |(gpu, busy): &(&Gpu, f64)| {
@@ -129,6 +142,7 @@ fn report(
         "disk": disks.one.first().map(disk_report),
         "disks": disks.every.as_ref().map(|every| every.iter().map(disk_report).collect::<Vec<_>>()),
         "gpus": gpus,
+        "battery": power.and_then(battery_report),
     })
 }
 
@@ -138,6 +152,7 @@ fn text(
     usage: &Usage,
     disks: &Disks,
     gpus: Option<&[(&Gpu, f64)]>,
+    power: Option<&Power>,
 ) -> String {
     let memory = counters.memory;
     let mut out = String::new();
@@ -178,6 +193,14 @@ fn text(
             out += &format!(", {used} used of {total}");
         }
         out.push('\n');
+    }
+    if let Some((power, battery)) = power.and_then(|power| Some((power, power.battery?))) {
+        let state = match (battery.charging, power.plugged_in) {
+            (true, _) => "charging",
+            (false, true) => "plugged in, not charging",
+            (false, false) => "on battery power",
+        };
+        out += &format!("Battery {:.1}% left, {state}\n", battery.percent);
     }
     out.push('\n');
     let hybrid = counters

@@ -1,6 +1,6 @@
 ---
 name: wait-arriba
-description: Wait for log lines, files, processes, systemd units, Docker containers, URLs, idle cores, an idle machine, or CPU, GPU, memory, and disk space thresholds, here or on another machine, with the wait-arriba CLI. Use it instead of a sleep loop, an until loop, or a sleep followed by another check whenever a task has to wait for something.
+description: Wait for log lines, files, processes, systemd units, Docker containers, URLs, idle cores, an idle machine, or CPU, GPU, memory, disk space, and battery thresholds, here or on another machine, with the wait-arriba CLI. Use it instead of a sleep loop, an until loop, or a sleep followed by another check whenever a task has to wait for something.
 ---
 
 # wait-arriba
@@ -140,7 +140,7 @@ wait-arriba gpu --above 50% --name RTX --timeout 10m
 ```
 
 - `print` shows the numbers these waits compare against: each core's CPUs and how busy each one
-  was over a second, total CPU use, memory, the space on every disk, and GPUs. Read it
+  was over a second, total CPU use, memory, the space on every disk, GPUs, and the battery. Read it
   before picking thresholds. `print /data` shows only the disk holding that path. In `--json`,
   `disks` lists every disk, and `disk` is the one holding the path or the current folder.
 - `idle` waits for every CPU to stay below `--below`, 10% unless set, for `--for`, 10 s unless set.
@@ -167,6 +167,20 @@ wait-arriba disk ~/Downloads --available-above 50GiB --timeout 12h
   such as `20GiB`, and holds for `--for`, 10 s unless set.
 - To stop a long job before it fills its disk, wait for `--available-below` with `--while-pid` on
   the job, and stop it in the command after `--`.
+
+## Battery
+
+```bash
+wait-arriba battery --below 20% --while-pid 4242 --timeout 24h -- kill 4242
+wait-arriba battery --above 80% --timeout 4h -- ./long-job
+```
+
+- `battery` waits for the charge left to go below `--below` or above `--above`, a share of a full
+  battery, and holds for `--for`, 10 s unless set. It fails at once on a machine with no battery.
+- `print` says whether the machine is charging, plugged in, or on battery power. In `--json` that is
+  `battery`, with `percent`, `charging`, and `plugged_in`, or `null` where there is none.
+- Before a long job on a laptop, read `print`. A laptop that runs out of charge or goes to sleep stops
+  the job, and the wait with it.
 
 ## Another Machine
 

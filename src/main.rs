@@ -209,6 +209,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 a.common,
             )
         }
+        Command::Battery(a) => {
+            let (above, limit) = match (a.below, a.above) {
+                (Some(below), _) => (false, below),
+                (_, Some(above)) => (true, above),
+                _ => unreachable!("clap requires --below or --above"),
+            };
+            (Box::new(cond::Battery::new(above, limit, a.hold)), a.common)
+        }
     };
     waiting(condition, common, cli.json)
 }
@@ -533,6 +541,11 @@ mod tests {
             Some(ErrorKind::MissingRequiredArgument)
         );
         assert!(kind("wait-arriba disk --available-below 10%").is_none());
+        assert_eq!(
+            kind("wait-arriba battery"),
+            Some(ErrorKind::MissingRequiredArgument)
+        );
+        assert!(kind("wait-arriba battery --below 20%").is_none());
         assert_eq!(kind("wait-arriba pid 0"), Some(ErrorKind::ValueValidation));
         assert_eq!(
             kind("wait-arriba pid 4294967294"),

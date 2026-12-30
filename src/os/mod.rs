@@ -1,4 +1,4 @@
-//! What each operating system reports: CPU time, cores, memory, GPUs, and processes.
+//! What each operating system reports: CPU time, cores, memory, GPUs, the battery, and processes.
 //!
 //! Each backend offers the same calls:
 //!
@@ -9,6 +9,7 @@
 //! - `boot()`, text that changes when the machine or container restarts, or None where it is unknown
 //! - `disk(path)`, the size of the disk holding a path and the space left on it
 //! - `mounts()`, the path of every disk this machine can write to, without network drives
+//! - `power()`, whether the machine is plugged in, and the charge of its battery if it has one
 //! - `PidWatch`, which sleeps until a watched process exits
 
 use std::path::PathBuf;

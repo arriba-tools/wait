@@ -3,7 +3,7 @@
 
 use anyhow::{Context, Result};
 
-use crate::stats::{CpuTime, Gpu, Load, Memory};
+use crate::stats::{Battery, CpuTime, Gpu, Load, Memory, Power};
 
 /// Per-CPU time from /proc/stat. The fields are user, nice, system, idle, iowait, irq, softirq,
 /// and steal, and guest time is already counted in user.
@@ -179,6 +179,54 @@ pub fn nvidia_smi(text: &str) -> Vec<Gpu> {
     text.lines().filter_map(gpu).collect()
 }
 
+/// What the machine runs on, given the type and uevent of each entry in /sys/class/power_supply. The
+/// batteries of a mouse or keyboard are left out.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn power(supplies: &[(String, String)]) -> Power {
+    fn field<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+        let mut lines = text.lines();
+        lines.find_map(|line| {
+            let line = line.strip_prefix("POWER_SUPPLY_")?;
+            Some(line.strip_prefix(name)?.strip_prefix('=')?.trim())
+        })
+    }
+    let number = |text: &str, name: &str| field(text, name)?.parse::<f64>().ok();
+    let own = supplies
+        .iter()
+        .filter(|(_, text)| field(text, "SCOPE") != Some("Device"));
+    let mut outside = Vec::new();
+    let mut batteries = Vec::new();
+    for (kind, text) in own {
+        match kind.as_str() {
+            "Battery" => batteries.extend(number(text, "CAPACITY").map(|percent| (percent, text))),
+            "UPS" => {}
+            _ => outside.extend(number(text, "ONLINE").map(|online| online > 0.0)),
+        }
+    }
+    let any = |status: &str| {
+        let mut texts = batteries.iter().map(|(_, text)| text);
+        texts.any(|text| field(text, "STATUS") == Some(status))
+    };
+    // A battery twice the size counts twice, if they all give it in energy or all in charge.
+    let sizes = ["ENERGY_FULL", "CHARGE_FULL"].iter().find_map(|name| {
+        let size = |(_, text): &(f64, &String)| number(text, name).filter(|&size| size > 0.0);
+        batteries.iter().map(size).collect::<Option<Vec<f64>>>()
+    });
+    let sizes = sizes.unwrap_or_else(|| vec![1.0; batteries.len()]);
+    let charges = batteries.iter().map(|&(percent, _)| percent);
+    let left: f64 = charges.zip(&sizes).map(|(p, size)| p * size).sum();
+    Power {
+        plugged_in: match outside.is_empty() {
+            true => !any("Discharging"),
+            false => outside.contains(&true),
+        },
+        battery: (!batteries.is_empty()).then(|| Battery {
+            percent: left / sizes.iter().sum::<f64>(),
+            charging: any("Charging"),
+        }),
+    }
+}
+
 /// A device's name from pci.ids, given its IDs as four hexadecimal digits. A name in brackets is the
 /// one it is sold under, as in `Alder Lake-S GT1 [UHD Graphics 770]`.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -295,6 +343,38 @@ mod tests {
         assert_eq!(gpus[0].memory.unwrap().total, 12282 << 20);
         assert_eq!(gpus[0].memory.unwrap().used(), 629 << 20);
         assert_eq!((gpus[1].name.as_str(), gpus[1].memory), ("Tesla", None));
+    }
+
+    #[test]
+    fn power_reads_the_machines_own_batteries() {
+        let read = |supplies: &[(&str, &str)]| {
+            let supply = |(kind, fields): &(&str, &str)| {
+                let lines = fields.split(' ').map(|f| format!("POWER_SUPPLY_{f}\n"));
+                (kind.to_string(), lines.collect())
+            };
+            let power = power(&supplies.iter().map(supply).collect::<Vec<_>>());
+            let battery = power.battery.map(|b| (b.percent, b.charging));
+            (power.plugged_in, battery)
+        };
+        let mouse = ("Battery", "STATUS=Discharging SCOPE=Device CAPACITY=9");
+        let low = "STATUS=Discharging CAPACITY=20 CAPACITY_LEVEL=Normal ENERGY_FULL=50000000";
+        let unplugged = [("Mains", "ONLINE=0"), ("Battery", low), mouse];
+        assert_eq!(read(&unplugged), (false, Some((20.0, false))));
+        // One battery fills while the other, twice its size, waits.
+        let second = "STATUS=Charging CAPACITY=80 ENERGY_FULL=25000000";
+        let two = [("USB", "ONLINE=1"), ("Battery", low), ("Battery", second)];
+        assert_eq!(read(&two), (true, Some((40.0, true))));
+        let no_size = [("Battery", low), ("Battery", "STATUS=Full CAPACITY=80")];
+        assert_eq!(read(&no_size), (false, Some((50.0, false))));
+        // Energy and charge do not compare.
+        let in_charge = "STATUS=Full CAPACITY=80 CHARGE_FULL=5000000";
+        let mixed = [("Battery", low), ("Battery", in_charge)];
+        assert_eq!(read(&mixed), (false, Some((50.0, false))));
+        // Charging stopped at a limit, with no adapter listed.
+        let held = [("Battery", "STATUS=Not charging CAPACITY=80")];
+        assert_eq!(read(&held), (true, Some((80.0, false))));
+        assert_eq!(read(&[mouse]), (true, None));
+        assert_eq!(read(&[]), (true, None));
     }
 
     #[test]
