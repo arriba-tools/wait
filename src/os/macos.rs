@@ -437,7 +437,7 @@ fn battery(info: &Owned) -> Option<Battery> {
     let charging = entry(own, c"Is Charging").is_some_and(|value| unsafe {
         CFGetTypeID(value) == CFBooleanGetTypeID() && CFBooleanGetValue(value) != 0
     });
-    (full > 0.0).then(|| Battery {
+    (full > 0.0).then_some(Battery {
         percent: left * 100.0 / full,
         charging,
     })
