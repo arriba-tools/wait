@@ -73,6 +73,22 @@ pub struct Draw {
     pub watts: Option<f64>,
 }
 
+/// The energy the processor has used, counted from some moment before. Only its change means anything.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Energy {
+    pub joules: f64,
+    pub seconds: f64,
+}
+
+impl Energy {
+    /// The average watts since the reading `before`, or None when the count did not go on from it.
+    pub fn watts(&self, before: &Energy) -> Option<f64> {
+        let joules = self.joules - before.joules;
+        let seconds = self.seconds - before.seconds;
+        (joules >= 0.0 && seconds > 0.0).then_some(joules / seconds)
+    }
+}
+
 /// What a GPU's driver says of how busy it is.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -273,6 +289,15 @@ mod tests {
         assert!(gpu_use(&twins, &one_left).is_empty());
         let one_engine_more = [gpu("twin", Load::Engines(vec![(0, 1100), (200, 1100)]))];
         assert!(gpu_use(&one_left, &one_engine_more).is_empty());
+    }
+
+    #[test]
+    fn energy_gives_the_average_watts_between_readings() {
+        let at = |joules, seconds| Energy { joules, seconds };
+        assert_eq!(at(700.0, 12.0).watts(&at(500.0, 10.0)), Some(100.0));
+        assert_eq!(at(500.0, 12.0).watts(&at(500.0, 10.0)), Some(0.0));
+        assert_eq!(at(500.0, 10.0).watts(&at(500.0, 10.0)), None);
+        assert_eq!(at(3.0, 1.0).watts(&at(500.0, 10.0)), None);
     }
 
     #[test]

@@ -33,7 +33,11 @@ use windows_sys::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, Set
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
-use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows_sys::Win32::System::Performance::{
+    PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
+    PDH_RAW_COUNTER_ITEM_W, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData,
+    PdhGetRawCounterArrayW, PdhOpenQueryW, QueryPerformanceCounter, QueryPerformanceFrequency,
+};
 use windows_sys::Win32::System::Power::{
     CallNtPowerInformation, GetSystemPowerStatus, SYSTEM_BATTERY_STATE, SYSTEM_POWER_STATUS,
     SystemBatteryState,
@@ -50,10 +54,11 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::System::WindowsProgramming::{
     DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOVABLE, SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION,
 };
+use windows_sys::w;
 
 use super::ProcInfo;
 use crate::stats::{
-    Battery, Core, Counters, CpuTime, Gpu, Kind, Load, Memory, Power, Space, group_cores,
+    Battery, Core, Counters, CpuTime, Energy, Gpu, Kind, Load, Memory, Power, Space, group_cores,
 };
 
 pub fn counters() -> Result<Counters> {
@@ -471,6 +476,64 @@ pub fn draw() -> Option<f64> {
     let rate = state.Rate as i32;
     let known = status >= 0 && state.AcOnLine == 0 && rate < 0 && rate != i32::MIN;
     known.then(|| -f64::from(rate) / 1000.0)
+}
+
+/// What the meters in the processor's packages have counted.
+pub fn energy() -> Option<Energy> {
+    let mut query: PDH_HQUERY = std::ptr::null_mut();
+    if unsafe { PdhOpenQueryW(std::ptr::null(), 0, &mut query) } != 0 {
+        return None;
+    }
+    let add = |path| {
+        let mut counter: PDH_HCOUNTER = std::ptr::null_mut();
+        let added = unsafe { PdhAddEnglishCounterW(query, path, 0, &mut counter) };
+        (added == 0).then_some(counter)
+    };
+    let read = || {
+        let used = add(w!("\\Energy Meter(*)\\Energy"))?;
+        let time = add(w!("\\Energy Meter(*)\\Time"))?;
+        if unsafe { PdhCollectQueryData(query) } != 0 {
+            return None;
+        }
+        // In trillionths of a watt-hour, and in milliseconds.
+        let used: i64 = packages(used)?.iter().sum();
+        let time = packages(time)?.into_iter().max()?;
+        Some(Energy {
+            joules: used as f64 * 3.6e-9,
+            seconds: time as f64 / 1e3,
+        })
+    };
+    let energy = read();
+    unsafe { PdhCloseQuery(query) };
+    energy
+}
+
+/// The value a counter has for each package. Its other instances are parts of one, or a total that
+/// counts some parts twice.
+fn packages(counter: PDH_HCOUNTER) -> Option<Vec<i64>> {
+    let (mut size, mut count) = (0, 0);
+    let none = std::ptr::null_mut();
+    // Without room for any, the call gives how much they need.
+    if unsafe { PdhGetRawCounterArrayW(counter, &mut size, &mut count, none) } != PDH_MORE_DATA {
+        return None;
+    }
+    // Whole words keep each item aligned.
+    let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
+    let items = buffer.as_mut_ptr().cast::<PDH_RAW_COUNTER_ITEM_W>();
+    if unsafe { PdhGetRawCounterArrayW(counter, &mut size, &mut count, items) } != 0 {
+        return None;
+    }
+    let items = unsafe { std::slice::from_raw_parts(items, count as usize) };
+    let value = |item: &PDH_RAW_COUNTER_ITEM_W| {
+        let name = unsafe {
+            let length = (0..).take_while(|&at| *item.szName.add(at) != 0).count();
+            String::from_utf16_lossy(std::slice::from_raw_parts(item.szName, length))
+        };
+        let known = [PDH_CSTATUS_VALID_DATA, PDH_CSTATUS_NEW_DATA].contains(&item.RawValue.CStatus);
+        (known && name.ends_with("_PKG")).then_some(item.RawValue.FirstValue)
+    };
+    let values: Vec<i64> = items.iter().filter_map(value).collect();
+    (!values.is_empty()).then_some(values)
 }
 
 pub fn boot() -> Option<String> {

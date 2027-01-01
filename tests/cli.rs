@@ -513,6 +513,38 @@ fn print_and_the_power_wait_read_the_draw_a_machine_gives() {
     assert_eq!(status, 1);
 }
 
+#[cfg(unix)]
+#[test]
+fn print_works_out_the_processors_watts_from_two_readings() {
+    let dir = tempfile::tempdir().unwrap();
+    let machine = fake_machine(dir.path());
+    let script = dir.path().join("metered.sh");
+    let metered = format!(
+        r#"out=$(sh '{machine}'); n=$(cat '{machine}.n')
+echo "${{out%\}}}},\"energy\":{{\"joules\":$((n * 50)),\"seconds\":$n}}}}""#
+    );
+    std::fs::write(&script, metered).unwrap();
+    let print = |machine: &str, options: &[&str]| {
+        let output = Command::new(BIN)
+            .args(["print", "--on", machine, "--interval", "100ms"])
+            .args(options)
+            .env("WAIT_ARRIBA_REMOTE", "sh {host}")
+            .output()
+            .unwrap();
+        assert_eq!(code(&output), 0, "{output:?}");
+        output
+    };
+    let metered = path(&script);
+    assert_eq!(json(&print(&metered, &["--json"]))["cpu"]["watts"], 50.0);
+    let text = stdout(&print(&metered, &[]));
+    assert!(text.contains(" 2 cores, 50.0 W\n"), "{text}");
+
+    let doc = json(&print(&machine, &["--json"]));
+    assert_eq!(doc["cpu"].get("watts"), Some(&serde_json::Value::Null));
+    let text = stdout(&print(&machine, &[]));
+    assert!(text.contains(" 2 cores\n"), "{text}");
+}
+
 #[test]
 fn print_reports_the_disk_holding_a_path() {
     let dir = tempfile::tempdir().unwrap();
