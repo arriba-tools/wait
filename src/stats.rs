@@ -1,6 +1,6 @@
 //! The counters the CPU and memory waits compare against: CPU time per logical CPU, the cores
-//! those CPUs belong to, and memory. Also GPUs, the space on a disk, and the battery, for the waits on
-//! those.
+//! those CPUs belong to, and memory. Also GPUs, the space on a disk, the battery, and the power
+//! drawn, for the waits on those.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -66,6 +66,13 @@ pub struct Battery {
     pub charging: bool,
 }
 
+/// The power the whole machine draws.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Draw {
+    /// None where nothing measures all of it.
+    pub watts: Option<f64>,
+}
+
 /// What a GPU's driver says of how busy it is.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -85,6 +92,9 @@ pub struct Gpu {
     /// Memory of its own, or none when it shares the machine's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<Memory>,
+    /// The power it draws, or none where its driver does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watts: Option<f64>,
 }
 
 impl Gpu {
@@ -236,6 +246,7 @@ mod tests {
             name: name.to_string(),
             load,
             memory: None,
+            watts: None,
         };
         let before = [
             gpu("a", Load::Engines(vec![(100, 1000), (-50, 1000)])),

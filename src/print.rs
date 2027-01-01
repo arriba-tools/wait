@@ -1,11 +1,11 @@
-//! The print command: the CPU, memory, disk, GPU, and battery numbers the waits compare against.
+//! The print command: the CPU, memory, disk, GPU, battery, and power numbers the waits compare against.
 
 use anyhow::{Context, Result};
 use serde_json::json;
 
 use crate::cli::PrintArgs;
 use crate::output::{print_json, table};
-use crate::probe::{self, Probes};
+use crate::probe::{self, Probes, Snapshot};
 use crate::remote::Remote;
 use crate::stats::{Counters, Gpu, Kind, Memory, Power, Space, Usage, gpu_use};
 use crate::units::{bytes_text, cpus_text, duration_text, share};
@@ -34,6 +34,7 @@ pub fn run(args: &PrintArgs, json: bool) -> Result<()> {
         disks: vec![path.to_string()],
         every_disk: true,
         power: true,
+        draw: true,
         ..Probes::default()
     };
     let first = source.take(&probes)?;
@@ -56,12 +57,11 @@ pub fn run(args: &PrintArgs, json: bool) -> Result<()> {
         one: sized(&second.disks),
         every: second.every_disk.as_deref().map(sized),
     };
-    let power = second.power.as_ref();
     let gpus = gpus.as_deref();
     match json {
-        true => print_json(&report(args, counters, &usage, &disks, gpus, power)),
+        true => print_json(&report(args, counters, &usage, &disks, gpus, &second)),
         false => {
-            println!("{}", text(args, counters, &usage, &disks, gpus, power));
+            println!("{}", text(args, counters, &usage, &disks, gpus, &second));
             Ok(())
         }
     }
@@ -98,6 +98,10 @@ fn disk_report((path, space): &Disk) -> serde_json::Value {
     })
 }
 
+fn watts(now: &Snapshot) -> Option<f64> {
+    now.draw.as_ref()?.watts
+}
+
 fn battery_report(power: &Power) -> Option<serde_json::Value> {
     let battery = power.battery?;
     Some(json!({
@@ -113,7 +117,7 @@ fn report(
     usage: &Usage,
     disks: &Disks,
     gpus: Option<&[(&Gpu, f64)]>,
-    power: Option<&Power>,
+    now: &Snapshot,
 ) -> serde_json::Value {
     let gpus = gpus.map(|gpus| {
         let gpu = |(gpu, busy): &(&Gpu, f64)| {
@@ -121,6 +125,7 @@ fn report(
                 "name": gpu.name,
                 "busy_percent": round(*busy),
                 "memory": gpu.memory.as_ref().map(memory_report),
+                "watts": gpu.watts.map(round),
             })
         };
         gpus.iter().map(gpu).collect::<Vec<_>>()
@@ -142,7 +147,8 @@ fn report(
         "disk": disks.one.first().map(disk_report),
         "disks": disks.every.as_ref().map(|every| every.iter().map(disk_report).collect::<Vec<_>>()),
         "gpus": gpus,
-        "battery": power.and_then(battery_report),
+        "battery": now.power.as_ref().and_then(battery_report),
+        "power": watts(now).map(|watts| json!({ "watts": round(watts) })),
     })
 }
 
@@ -152,7 +158,7 @@ fn text(
     usage: &Usage,
     disks: &Disks,
     gpus: Option<&[(&Gpu, f64)]>,
-    power: Option<&Power>,
+    now: &Snapshot,
 ) -> String {
     let memory = counters.memory;
     let mut out = String::new();
@@ -192,8 +198,12 @@ fn text(
             let (used, total) = (bytes_text(memory.used()), bytes_text(memory.total));
             out += &format!(", {used} used of {total}");
         }
+        if let Some(watts) = gpu.watts {
+            out += &format!(", {watts:.1} W");
+        }
         out.push('\n');
     }
+    let power = now.power.as_ref();
     if let Some((power, battery)) = power.and_then(|power| Some((power, power.battery?))) {
         let state = match (battery.charging, power.plugged_in) {
             (true, _) => "charging",
@@ -201,6 +211,9 @@ fn text(
             (false, false) => "on battery power",
         };
         out += &format!("Battery {:.1}% left, {state}\n", battery.percent);
+    }
+    if let Some(watts) = watts(now) {
+        out += &format!("Power   {watts:.1} W\n");
     }
     out.push('\n');
     let hybrid = counters

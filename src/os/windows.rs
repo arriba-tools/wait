@@ -34,7 +34,10 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
-use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows_sys::Win32::System::Power::{
+    CallNtPowerInformation, GetSystemPowerStatus, SYSTEM_BATTERY_STATE, SYSTEM_POWER_STATUS,
+    SystemBatteryState,
+};
 use windows_sys::Win32::System::SystemInformation::{
     GetLogicalProcessorInformationEx, GlobalMemoryStatusEx, MEMORYSTATUSEX, RelationProcessorCore,
     SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
@@ -175,7 +178,7 @@ fn memory() -> Result<Memory> {
     })
 }
 
-pub fn gpus(_: Duration) -> Vec<Gpu> {
+pub fn gpus(limit: Duration, watts: bool) -> Vec<Gpu> {
     let mut list = D3DKMT_ENUMADAPTERS2 {
         NumAdapters: 0,
         pAdapters: std::ptr::null_mut(),
@@ -191,12 +194,23 @@ pub fn gpus(_: Duration) -> Vec<Gpu> {
         return Vec::new();
     }
     adapters.truncate(list.NumAdapters as usize);
-    let gpus = adapters.iter().filter_map(adapter).collect();
+    let mut gpus: Vec<Gpu> = adapters.iter().filter_map(adapter).collect();
     for adapter in &adapters {
         let close = D3DKMT_CLOSEADAPTER {
             hAdapter: adapter.hAdapter,
         };
         unsafe { D3DKMTCloseAdapter(&close) };
+    }
+    if watts && gpus.iter().any(|gpu| gpu.name.starts_with("NVIDIA")) {
+        let said = super::nvidia(limit);
+        let names: Vec<String> = gpus.iter().map(|gpu| gpu.name.clone()).collect();
+        for gpu in &mut gpus {
+            // Nothing says which of two of the same model is which.
+            if names.iter().filter(|&name| *name == gpu.name).count() == 1 {
+                let same = said.iter().find(|other| other.name == gpu.name);
+                gpu.watts = same.and_then(|other| other.watts);
+            }
+        }
     }
     gpus
 }
@@ -240,6 +254,7 @@ fn adapter(info: &D3DKMT_ADAPTERINFO) -> Option<Gpu> {
             total,
             available: total.saturating_sub(used),
         }),
+        watts: None,
     })
 }
 
@@ -438,6 +453,24 @@ pub fn power() -> Power {
             charging: flags & CHARGING != 0,
         }),
     }
+}
+
+/// What the battery gives off. Plugged in, the machine draws from the outlet, which nothing measures.
+pub fn draw() -> Option<f64> {
+    let mut state = SYSTEM_BATTERY_STATE::default();
+    let status = unsafe {
+        CallNtPowerInformation(
+            SystemBatteryState,
+            std::ptr::null(),
+            0,
+            (&raw mut state).cast(),
+            size_of::<SYSTEM_BATTERY_STATE>() as u32,
+        )
+    };
+    // The rate is a signed number of milliwatts, below zero while the battery drains.
+    let rate = state.Rate as i32;
+    let known = status >= 0 && state.AcOnLine == 0 && rate < 0 && rate != i32::MIN;
+    known.then(|| -f64::from(rate) / 1000.0)
 }
 
 pub fn boot() -> Option<String> {

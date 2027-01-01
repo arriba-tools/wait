@@ -217,6 +217,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
             };
             (Box::new(cond::Battery::new(above, limit, a.hold)), a.common)
         }
+        Command::Power(a) => {
+            let (above, limit) = match (a.below, a.above) {
+                (Some(below), _) => (false, below),
+                (_, Some(above)) => (true, above),
+                _ => unreachable!("clap requires --below or --above"),
+            };
+            (Box::new(cond::Power::new(above, limit, a.hold)), a.common)
+        }
     };
     waiting(condition, common, cli.json)
 }
@@ -546,6 +554,17 @@ mod tests {
             Some(ErrorKind::MissingRequiredArgument)
         );
         assert!(kind("wait-arriba battery --below 20%").is_none());
+        assert_eq!(
+            kind("wait-arriba power"),
+            Some(ErrorKind::MissingRequiredArgument)
+        );
+        assert!(kind("wait-arriba power --below 100W --for 30s").is_none());
+        for wrong in ["10%", "W", "-5", "inf", "1kWh"] {
+            assert_eq!(
+                kind(&format!("wait-arriba power --above={wrong}")),
+                Some(ErrorKind::ValueValidation)
+            );
+        }
         assert_eq!(kind("wait-arriba pid 0"), Some(ErrorKind::ValueValidation));
         assert_eq!(
             kind("wait-arriba pid 4294967294"),
