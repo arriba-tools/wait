@@ -392,6 +392,8 @@ mod tests {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
                 std::thread::spawn(move || {
+                    // An answer ahead of its request is an error to the client.
+                    let _ = stream.read(&mut [0; 1024]);
                     let _ = stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
                     while stream.write_all(b".").is_ok() {
                         std::thread::sleep(Duration::from_millis(50));
