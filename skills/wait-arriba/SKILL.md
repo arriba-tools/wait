@@ -1,6 +1,6 @@
 ---
 name: wait-arriba
-description: Wait for log lines, files, processes, systemd units, Docker containers, URLs, idle cores, an idle machine, or CPU, GPU, memory, disk space, and battery thresholds, here or on another machine, with the wait-arriba CLI. Use it instead of a sleep loop, an until loop, or a sleep followed by another check whenever a task has to wait for something.
+description: Wait for log lines, files, processes, systemd units, Docker containers, URLs, idle cores, an idle machine, or CPU, GPU, memory, disk space, battery, and power thresholds, here or on another machine, with the wait-arriba CLI. Use it instead of a sleep loop, an until loop, or a sleep followed by another check whenever a task has to wait for something.
 ---
 
 # wait-arriba
@@ -140,9 +140,9 @@ wait-arriba gpu --above 50% --name RTX --timeout 10m
 ```
 
 - `print` shows the numbers these waits compare against: each core's CPUs and how busy each one
-  was over a second, total CPU use, memory, the space on every disk, GPUs, and the battery. Read it
-  before picking thresholds. `print /data` shows only the disk holding that path. In `--json`,
-  `disks` lists every disk, and `disk` is the one holding the path or the current folder.
+  was over a second, total CPU use, memory, the space on every disk, GPUs, the battery, and the power
+  drawn. Read it before picking thresholds. `print /data` shows only the disk holding that path. In
+  `--json`, `disks` lists every disk, and `disk` is the one holding the path or the current folder.
 - `idle` waits for every CPU to stay below `--below`, 10% unless set, for `--for`, 10 s unless set.
 - `cores` waits for physical cores whose every CPU, hyperthreads included, stays idle. It names
   them, and fills `{cpus}` (as `2,6`) and `{mask}` (as `0x44`) into the command after `--`.
@@ -181,6 +181,19 @@ wait-arriba battery --above 80% --timeout 4h -- ./long-job
   `battery`, with `percent`, `charging`, and `plugged_in`, or `null` where there is none.
 - Before a long job on a laptop, read `print`. A laptop that runs out of charge or goes to sleep stops
   the job, and the wait with it.
+
+## Power Draw
+
+```bash
+wait-arriba power --below 40W --for 30s --timeout 2h -- ./long-job
+```
+
+- `power` waits for the whole machine to draw less than `--below` or more than `--above`, in watts, and
+  holds for `--for`, 10 s unless set.
+- A Mac always gives its total. A Linux or Windows laptop gives it only on battery power, and a desktop
+  never does. The wait fails at once where it can't be read.
+- `print` shows the total and what each NVIDIA GPU draws. In `--json` these are `power.watts` and
+  `watts` on each of `gpus`, `null` where they can't be read.
 
 ## Another Machine
 

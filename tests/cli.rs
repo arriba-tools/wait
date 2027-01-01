@@ -466,6 +466,54 @@ fn print_and_the_battery_wait_agree_on_whether_there_is_a_battery() {
 }
 
 #[test]
+fn print_reports_this_machines_draw_above_zero_or_none() {
+    let power = &json(&wait_arriba(&["print", "--interval", "100ms", "--json"]))["power"];
+    assert!(
+        power.is_null() || power["watts"].as_f64().unwrap() > 0.0,
+        "{power}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn print_and_the_power_wait_read_the_draw_a_machine_gives() {
+    let dir = tempfile::tempdir().unwrap();
+    let machine = fake_machine(dir.path());
+    let script = dir.path().join("drawing.sh");
+    let run = |args: &[&str]| {
+        Command::new(BIN)
+            .args(args)
+            .args(["--on", &path(&script)])
+            .env("WAIT_ARRIBA_REMOTE", "sh {host}")
+            .output()
+            .unwrap()
+    };
+    let gives = |watts: &str| {
+        let gpu = format!(r#"{{"name":"RTX","load":{{"percent":7.0}},"watts":{watts}}}"#);
+        let more = format!(r#""gpus":[{gpu}],"draw":{{"watts":{watts}}}"#);
+        std::fs::write(&script, format!("sh '{machine}' | sed 's/}}$/,{more}}}/'")).unwrap();
+        let doc = json(&run(&["print", "--interval", "100ms", "--json"]));
+        let text = stdout(&run(&["print", "--interval", "100ms"]));
+        let wait = run(&["power", "--above=80W", "--for=0s", "--timeout=20s"]);
+        (doc, text, code(&wait))
+    };
+
+    let (doc, text, status) = gives("84.72");
+    assert_eq!(doc["power"]["watts"], 84.7);
+    assert_eq!(doc["gpus"][0]["watts"], 84.7);
+    assert!(
+        text.contains("\nGPU     7.0% busy, RTX, 84.7 W\nPower   84.7 W\n"),
+        "{text}"
+    );
+    assert_eq!(status, 0);
+
+    let (doc, text, status) = gives("null");
+    assert!(doc["power"].is_null() && doc["gpus"][0]["watts"].is_null());
+    assert!(text.contains("\nGPU     7.0% busy, RTX\n\n"), "{text}");
+    assert_eq!(status, 1);
+}
+
+#[test]
 fn print_reports_the_disk_holding_a_path() {
     let dir = tempfile::tempdir().unwrap();
     let there = path(dir.path());

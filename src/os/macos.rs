@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use super::ProcInfo;
+use super::{ProcInfo, parse};
 use crate::stats::{Battery, Core, Counters, CpuTime, Gpu, Kind, Load, Memory, Power, Space};
 
 unsafe extern "C" {
@@ -297,6 +297,16 @@ thread_local! {
 #[link(name = "IOKit", kind = "framework")]
 unsafe extern "C" {
     fn IOServiceMatching(class: *const c_char) -> *mut c_void;
+    fn IOServiceGetMatchingService(port: u32, matching: *mut c_void) -> u32;
+    fn IOServiceOpen(service: u32, task: u32, kind: u32, connection: *mut u32) -> i32;
+    fn IOConnectCallStructMethod(
+        connection: u32,
+        selector: u32,
+        input: *const c_void,
+        input_size: usize,
+        output: *mut c_void,
+        output_size: *mut usize,
+    ) -> i32;
     fn IOServiceGetMatchingServices(port: u32, matching: *mut c_void, found: *mut u32) -> i32;
     fn IOIteratorNext(iterator: u32) -> u32;
     fn IOObjectRelease(object: u32) -> i32;
@@ -346,7 +356,7 @@ fn text(value: *const c_void) -> Option<String> {
 }
 
 /// Every GPU, which on Apple silicon shares the machine's memory.
-pub fn gpus(_: Duration) -> Vec<Gpu> {
+pub fn gpus(_: Duration, _: bool) -> Vec<Gpu> {
     let mut found = 0;
     let status = unsafe {
         let matching = IOServiceMatching(c"IOAccelerator".as_ptr());
@@ -384,6 +394,7 @@ fn accelerator(service: u32) -> Option<Gpu> {
         name: name.unwrap_or_else(|| "GPU".to_string()),
         load,
         memory: None,
+        watts: None,
     })
 }
 
@@ -441,6 +452,70 @@ fn battery(info: &Owned) -> Option<Battery> {
         percent: left * 100.0 / full,
         charging,
     })
+}
+
+/// What the driver of the power controller, the SMC, takes and gives back.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Smc {
+    key: u32,
+    _version_and_limits: [u8; 24],
+    size: u32,
+    kind: u32,
+    _attributes: [u8; 4],
+    result: u8,
+    _status: u8,
+    command: u8,
+    _number: u32,
+    bytes: [u8; 32],
+}
+
+impl Smc {
+    const READ: u8 = 5;
+    const DESCRIBE: u8 = 9;
+
+    /// The controller's answer, or None when it has no such key.
+    fn ask(self) -> Option<Smc> {
+        const CALL: u32 = 2;
+        static CONNECTION: OnceLock<Option<u32>> = OnceLock::new();
+        let connection = *CONNECTION.get_or_init(|| unsafe {
+            let service = IOServiceGetMatchingService(0, IOServiceMatching(c"AppleSMC".as_ptr()));
+            let mut connection = 0;
+            let opened = IOServiceOpen(service, mach_task_self_, 0, &mut connection);
+            IOObjectRelease(service);
+            (opened == libc::KERN_SUCCESS).then_some(connection)
+        });
+        let mut answer = Smc::default();
+        let mut size = size_of::<Smc>();
+        let status = unsafe {
+            IOConnectCallStructMethod(
+                connection?,
+                CALL,
+                (&raw const self).cast(),
+                size,
+                (&raw mut answer).cast(),
+                &mut size,
+            )
+        };
+        (status == libc::KERN_SUCCESS && answer.result == 0).then_some(answer)
+    }
+}
+
+/// The controller's own total for the machine, on battery or not.
+pub fn draw() -> Option<f64> {
+    let total = Smc {
+        key: u32::from_be_bytes(*b"PSTR"),
+        command: Smc::DESCRIBE,
+        ..Smc::default()
+    };
+    let described = total.ask()?;
+    let read = Smc {
+        size: described.size,
+        command: Smc::READ,
+        ..total
+    };
+    let watts = parse::smc_number(described.kind.to_be_bytes(), &read.ask()?.bytes)?;
+    (watts.is_finite() && watts > 0.0).then_some(watts)
 }
 
 /// The BSD info of a process, which carries its parent, name, and state.
@@ -540,7 +615,7 @@ fn cmdline(pid: u32) -> Option<String> {
     if read != 0 {
         return None;
     }
-    super::parse::procargs2(&buf[..size])
+    parse::procargs2(&buf[..size])
 }
 
 /// Where every disk Finder shows is mounted, with the root first. Read-only volumes, such as mounted

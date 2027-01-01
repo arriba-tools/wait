@@ -8,12 +8,10 @@ use std::mem::zeroed;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use super::{ProcInfo, parse};
-use crate::exec::run_with_limit;
 use crate::stats::{Core, Counters, CpuTime, Gpu, Kind, Load, Memory, Power, Space, group_cores};
 use crate::units::cpu_list;
 
@@ -73,7 +71,7 @@ fn kinds(online: &[usize]) -> BTreeMap<usize, Kind> {
         .collect()
 }
 
-pub fn gpus(limit: Duration) -> Vec<Gpu> {
+pub fn gpus(limit: Duration, _: bool) -> Vec<Gpu> {
     let entries = fs::read_dir("/sys/class/drm").into_iter().flatten();
     let mut cards: Vec<(u32, PathBuf)> = entries
         .filter_map(|entry| {
@@ -86,7 +84,7 @@ pub fn gpus(limit: Duration) -> Vec<Gpu> {
     cards.sort();
     let mut gpus: Vec<Gpu> = cards.iter().filter_map(|(_, path)| card(path)).collect();
     if Path::new("/proc/driver/nvidia/version").exists() {
-        gpus.extend(nvidia(limit));
+        gpus.extend(super::nvidia(limit));
     }
     gpus
 }
@@ -114,6 +112,7 @@ fn card(path: &Path) -> Option<Gpu> {
             total,
             available: total.saturating_sub(used),
         }),
+        watts: None,
     })
 }
 
@@ -159,19 +158,6 @@ fn card_name(path: &Path) -> String {
         (Some(maker), None) => format!("{maker} GPU"),
         (None, Some(device)) => device,
         (None, None) => format!("{} GPU", driver.unwrap_or_default().to_string_lossy()),
-    }
-}
-
-/// NVIDIA's driver tells only its own program how busy a GPU is.
-fn nvidia(limit: Duration) -> Vec<Gpu> {
-    let mut command = Command::new("nvidia-smi");
-    command.args([
-        "--query-gpu=name,utilization.gpu,memory.used,memory.total",
-        "--format=csv,noheader,nounits",
-    ]);
-    match run_with_limit(command, limit) {
-        Ok(output) => parse::nvidia_smi(&String::from_utf8_lossy(&output.stdout)),
-        Err(_) => Vec::new(),
     }
 }
 
@@ -233,6 +219,15 @@ pub fn disk(path: &Path) -> Result<Space> {
 }
 
 pub fn power() -> Power {
+    parse::power(&supplies())
+}
+
+pub fn draw() -> Option<f64> {
+    parse::draw(&supplies())
+}
+
+/// The type and uevent of each power supply.
+fn supplies() -> Vec<(String, String)> {
     let entries = fs::read_dir("/sys/class/power_supply");
     let supply = |entry: std::io::Result<fs::DirEntry>| {
         let path = entry.ok()?.path();
@@ -242,8 +237,7 @@ pub fn power() -> Power {
         let fields = String::from_utf8_lossy(&fields).into_owned();
         Some((kind.trim().to_string(), fields))
     };
-    let supplies = entries.into_iter().flatten().filter_map(supply);
-    parse::power(&supplies.collect::<Vec<_>>())
+    entries.into_iter().flatten().filter_map(supply).collect()
 }
 
 /// Where every disk is mounted.

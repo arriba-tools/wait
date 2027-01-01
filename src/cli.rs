@@ -7,7 +7,7 @@ use crate::units::{self, Amount, Statuses};
 #[derive(Parser)]
 #[command(
     name = "wait-arriba",
-    about = "Wait for log lines, files, processes, Docker containers, URLs, idle cores, and CPU, GPU, memory, disk space, and battery thresholds, here or on another machine",
+    about = "Wait for log lines, files, processes, Docker containers, URLs, idle cores, and CPU, GPU, memory, disk space, battery, and power thresholds, here or on another machine",
     version,
     after_help = EXIT_STATUS
 )]
@@ -67,7 +67,9 @@ pub enum Command {
     Disk(DiskArgs),
     /// Wait for the battery's charge to cross a threshold and stay there
     Battery(BatteryArgs),
-    /// Print the CPU, memory, disk, GPU, and battery numbers the waits compare against
+    /// Wait for the power the machine draws to cross a threshold and stay there
+    Power(PowerArgs),
+    /// Print the CPU, memory, disk, GPU, battery, and power numbers the waits compare against
     Print(PrintArgs),
     /// Replace wait-arriba with its latest release, then export the installed skills again
     Upgrade(UpgradeArgs),
@@ -424,6 +426,25 @@ pub struct BatteryArgs {
     pub above: Option<f64>,
 
     /// How long the charge must stay there
+    #[arg(long = "for", value_name = "DURATION", default_value = "10s", value_parser = units::duration)]
+    pub hold: Duration,
+
+    #[command(flatten)]
+    pub common: Common,
+}
+
+#[derive(Args)]
+#[command(group(ArgGroup::new("limit").required(true).args(["below", "above"])))]
+pub struct PowerArgs {
+    /// Wait for the whole machine to draw less than this, as in 100W
+    #[arg(long, value_name = "WATTS", value_parser = units::watts)]
+    pub below: Option<f64>,
+
+    /// Wait for it to draw more than this
+    #[arg(long, value_name = "WATTS", value_parser = units::watts)]
+    pub above: Option<f64>,
+
+    /// How long the draw must stay there
     #[arg(long = "for", value_name = "DURATION", default_value = "10s", value_parser = units::duration)]
     pub hold: Duration,
 

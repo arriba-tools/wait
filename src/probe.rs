@@ -15,7 +15,7 @@ use crate::docker::{self, ContainerState};
 use crate::exec::{CannotRun, run_with_limit};
 use crate::http::{self, Answer, HttpQuery};
 use crate::os;
-use crate::stats::{Counters, Gpu, Power, Space};
+use crate::stats::{Counters, Draw, Gpu, Power, Space};
 
 /// Processes whose name, or whole command line with `full`, matches a regular expression.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -75,6 +75,9 @@ pub struct Probes {
     pub every_disk: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub power: bool,
+    /// Read the power drawn by the machine, and with `gpus` by each of them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub draw: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<LogQuery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -214,6 +217,9 @@ pub struct Snapshot {
     /// A wait-arriba from before the battery wait leaves this out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub power: Option<Power>,
+    /// A wait-arriba from before the power wait leaves this out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draw: Option<Draw>,
     #[serde(default)]
     pub log: Option<LogRead>,
     #[serde(default)]
@@ -315,10 +321,12 @@ pub fn take(probes: &Probes) -> Result<Snapshot> {
         .collect::<Result<_>>()?;
     let every_disk = probes.every_disk.then(every_disk);
     let power = probes.power.then(os::power);
+    let draw = probes.draw.then(|| Draw { watts: os::draw() });
     let log = probes.log.as_ref().map(read_log).transpose()?;
     let http = probes.http.as_ref();
     let http = http.map(|query| http::ask(query, probes.command_limit()));
-    let gpus = probes.gpus.then(|| os::gpus(probes.command_limit()));
+    let gpus = probes.gpus;
+    let gpus = gpus.then(|| os::gpus(probes.command_limit(), probes.draw));
     let counters = probes.counters.then(os::counters).transpose()?;
     Ok(Snapshot {
         boot: os::boot(),
@@ -333,6 +341,7 @@ pub fn take(probes: &Probes) -> Result<Snapshot> {
         disks,
         every_disk,
         power,
+        draw,
         log,
         http,
     })
@@ -366,7 +375,7 @@ fn is_waiter(proc: &os::ProcInfo) -> bool {
 
 /// A command line that calls wait-arriba. The subcommand after the name tells a call from a path such
 /// as /src/wait-arriba/bench.py.
-const CALL: &str = r#"wait-arriba(\.exe)?['"]?\s+(--json\s+)?['"]?(log|file|pid|proc|unit|docker|http|cores|idle|cpu|mem|gpu|disk|battery)['"]?\s"#;
+const CALL: &str = r#"wait-arriba(\.exe)?['"]?\s+(--json\s+)?['"]?(log|file|pid|proc|unit|docker|http|cores|idle|cpu|mem|gpu|disk|battery|power)['"]?\s"#;
 
 /// The processes that match only because of a wait: `me` and its ancestors, every other
 /// wait-arriba, and the shells whose command lines hold the wait.

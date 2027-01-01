@@ -1172,6 +1172,66 @@ impl Condition for Battery {
     }
 }
 
+/// The power the whole machine draws.
+pub struct Power {
+    limit: Threshold,
+    pub need: Duration,
+    held: Held,
+}
+
+impl Power {
+    pub fn new(above: bool, limit: f64, need: Duration) -> Power {
+        let amount = Amount::Watts(limit);
+        Power {
+            limit: Threshold { above, amount },
+            need,
+            held: Held::default(),
+        }
+    }
+}
+
+impl Condition for Power {
+    fn describe(&self) -> String {
+        format!("power draw {}{}", self.limit, for_text(self.need))
+    }
+
+    fn probes(&self) -> Probes {
+        Probes {
+            draw: true,
+            ..Probes::default()
+        }
+    }
+
+    fn step(&mut self, before: Option<&Snapshot>, now: &Snapshot, span: Span) -> Result<Step> {
+        let Some(draw) = &now.draw else {
+            bail!(
+                "The check returned no power draw, so the wait-arriba answering it may be older than this one"
+            );
+        };
+        let Some(watts) = draw.watts else {
+            if before.is_none() {
+                bail!(
+                    "The machine's power draw cannot be read. On Linux and Windows only a laptop on battery power reports it"
+                );
+            }
+            self.held = Held::default();
+            return Ok(Step::Waiting("no power reading".into()));
+        };
+        if !self.held.note_at(self.limit.holds(watts), span, self.need) {
+            return Ok(Step::Waiting(format!("power draw at {watts:.1} W")));
+        }
+        Ok(Step::Met(Outcome {
+            summary: format!(
+                "Power draw at {watts:.1} W, {}{}",
+                self.limit,
+                for_text(self.need)
+            ),
+            detail: json!({ "power": draw }),
+            ..Outcome::default()
+        }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1353,6 +1413,7 @@ mod tests {
             name: name.to_string(),
             load: crate::stats::Load::Percent(percent),
             memory: None,
+            watts: None,
         };
         Some(Snapshot {
             gpus: Some(vec![gpu("Intel UHD", 3.0), gpu("GeForce RTX", busy)]),
@@ -1393,6 +1454,7 @@ mod tests {
                 name: "Arc".to_string(),
                 load: Load::Engines(vec![(0, second)]),
                 memory: None,
+                watts: None,
             };
             Some(Snapshot {
                 gpus: Some(vec![gpu(second); count]),
@@ -1557,6 +1619,42 @@ mod tests {
             step.err().unwrap().to_string()
         };
         assert!(failure(battery_at(None)).contains("no battery whose charge"));
+        assert!(failure(Some(Snapshot::default())).contains("may be older"));
+    }
+
+    /// A check that finds the machine drawing `watts`, or cannot tell.
+    fn drawing(watts: Option<f64>) -> Option<Snapshot> {
+        Some(Snapshot {
+            draw: Some(crate::stats::Draw { watts }),
+            ..Snapshot::default()
+        })
+    }
+
+    #[test]
+    fn a_power_wait_compares_the_watts_and_holds() {
+        let draws = [Some(120.0), Some(90.0), None, Some(99.5), Some(84.75)];
+        let mut script = Script::new(draws.map(drawing));
+        let mut low = Power::new(false, 100.0, Duration::from_secs(1));
+        let (ended, waited) = drive(&mut low, &Guards::default(), &mut script, None, None);
+        let met = met(ended);
+        assert_eq!(met.summary, "Power draw at 84.8 W, below 100 W for 1s");
+        // The check with no reading, at 2 s, starts the count again.
+        assert_eq!(waited, Duration::from_secs(4));
+        assert_eq!(met.detail, json!({ "power": { "watts": 84.75 } }));
+        assert!(script.asked[0].draw);
+    }
+
+    #[test]
+    fn a_power_wait_fails_where_the_draw_cannot_be_read() {
+        let failure = |now: Option<Snapshot>| {
+            let start = Span {
+                from: Duration::ZERO,
+                to: Duration::ZERO,
+            };
+            let step = Power::new(true, 80.0, Duration::ZERO).step(None, &now.unwrap(), start);
+            step.err().unwrap().to_string()
+        };
+        assert!(failure(drawing(None)).contains("cannot be read"));
         assert!(failure(Some(Snapshot::default())).contains("may be older"));
     }
 

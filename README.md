@@ -18,7 +18,7 @@ wait-arriba idle --on build-box --for 1m --timeout 6h
 - [Install](#install)
 - [Commands](#commands): [log](#log), [file](#file), [pid](#pid), [proc](#proc), [unit](#unit),
   [docker](#docker), [http](#http), [idle](#idle), [cores](#cores), [cpu](#cpu), [mem](#mem), [gpu](#gpu),
-  [disk](#disk), [battery](#battery), [print](#print), [upgrade](#upgrade)
+  [disk](#disk), [battery](#battery), [power](#power), [print](#print), [upgrade](#upgrade)
 - [Options for every wait](#options-for-every-wait)
 - [Running a command after the wait](#running-a-command-after-the-wait)
 - [Another machine](#another-machine), or a [Fly.io sprite](#flyio-sprites)
@@ -53,10 +53,11 @@ cargo install --git https://github.com/arriba-tools/wait
 | [`gpu`](#gpu) | GPU use goes above or below a share |
 | [`disk`](#disk) | Disk space goes above or below an amount |
 | [`battery`](#battery) | The battery's charge goes above or below a share |
+| [`power`](#power) | The machine draws more or less than some watts |
 
 | Command | Does |
 |---------|------|
-| [`print`](#print) | Prints the CPU, memory, disk, GPU, and battery numbers the waits compare against |
+| [`print`](#print) | Prints the CPU, memory, disk, GPU, battery, and power numbers the waits compare against |
 | [`upgrade`](#upgrade) | Installs the latest release |
 
 Every wait takes the [same options](#options-for-every-wait), such as `--timeout` and `--on`, and can
@@ -328,15 +329,35 @@ wait-arriba battery --below 20% --while-pid 4242 --timeout 24h -- kill 4242
 Several batteries in one machine count as one, by their size. The wait fails at once on a machine
 with no battery.
 
+### power
+
+```
+wait-arriba power <--below <WATTS> | --above <WATTS>> [OPTIONS]
+```
+
+| Option | Does |
+|--------|------|
+| `--below <WATTS>` | Waits for the whole machine to draw less than this, as in `100W` |
+| `--above <WATTS>` | Waits for it to draw more than this |
+| `--for <DURATION>` | How long the draw must stay there, 10 s by default |
+
+Start a job once a busy machine has calmed down:
+
+```
+wait-arriba power --below 40W --for 30s --timeout 2h -- ./long-job
+```
+
+The wait fails at once where nothing [measures the whole machine](#power-draw).
+
 ### print
 
 ```
 wait-arriba print [PATH] [OPTIONS]
 ```
 
-Prints the CPU, memory, disk, GPU, and battery numbers the waits compare against, and exits. It lists
-every disk, or with `PATH` only the one holding that path. Network drives, read-only disks, and on
-Windows disks without a drive letter are listed only by `PATH`.
+Prints the CPU, memory, disk, GPU, battery, and power numbers the waits compare against, and exits. It
+lists every disk, or with `PATH` only the one holding that path. Network drives, read-only disks, and
+on Windows disks without a drive letter are listed only by `PATH`.
 
 ```
 $ wait-arriba print
@@ -346,6 +367,7 @@ Disk    34.1 GiB available of 926.3 GiB (3.7%), on /
 Disk    112.6 GiB available of 238.4 GiB (47.2%), on /Volumes/Backup
 GPU     84.0% busy, Apple M5
 Battery 63.0% left, on battery power
+Power   17.9 W
 
 Core  CPUs  Kind         Busy
 0     0     efficiency   100%
@@ -353,15 +375,18 @@ Core  CPUs  Kind         Busy
 9     9     performance  9%
 ```
 
-`--json` lists each GPU under `gpus` with its `name`, `busy_percent`, and `memory`, which is `null`
-for one that shares the machine's memory. `gpus` is empty when none can be read.
+`--json` lists each GPU under `gpus` with its `name`, `busy_percent`, `memory`, which is `null` for one
+that shares the machine's memory, and `watts`, which is `null` for all but NVIDIA's. `gpus` is empty
+when none can be read.
 
 `disks` lists every disk with its `path`, `total`, `available`, and `available_percent`. `disk` is
 the one holding `PATH`, or the current folder, and is `null` on a filesystem that reports no size,
 such as `/proc`.
 
 `battery` holds `percent`, `charging`, and `plugged_in`, and is `null` on a machine with no battery.
-Each of the four is `null` when the `--on` machine has a wait-arriba too old to say.
+`power` holds `watts`, what the whole machine draws, and is `null` where nothing
+[measures it](#power-draw). Each of the five is `null` when the `--on` machine has a wait-arriba too old
+to say.
 
 ### upgrade
 
@@ -469,6 +494,7 @@ fly sprites exec -s my-app -- sh -c 'mkdir -p ~/.local/bin && curl -fsSL https:/
 | GPU use | [By driver](#gpus) | Time awake, or IOKit's `Device Utilization %` on Intel Macs | `D3DKMTQueryStatistics`, for the busiest engine |
 | Disk space | `statvfs` | `statfs` | `GetDiskFreeSpaceExW` |
 | Battery | `/sys/class/power_supply` | `IOPSCopyPowerSourcesInfo` | `GetSystemPowerStatus` |
+| Power draw | [The battery](#power-draw) | The power controller's `PSTR` key | [The battery](#power-draw) |
 | Processes | `/proc` | `libproc`, and `KERN_PROCARGS2` for command lines | Toolhelp, and the process's command line |
 | Process exit | pidfd | kqueue | Process handle |
 
@@ -488,6 +514,15 @@ None of these needs special rights.
 
 On Windows and macOS, every GPU with a driver is read. A GPU measured by the time it is awake may show
 more use than its work alone takes, since drawing a desktop wakes it often.
+
+### Power draw
+
+A Mac measures its own total, plugged in or not. A Linux or Windows laptop is read only on battery
+power, from the rate its battery drains, and a desktop not at all. Linux also counts what the CPU
+package uses, but only for root, and that leaves out the rest of the machine.
+
+NVIDIA's `nvidia-smi` gives what each of its GPUs draws, which `print` shows with them. On Windows it
+leaves out two of the same model, which can't be told apart.
 
 If all you need is to wait for PIDs, sleep, or run a command under a time limit that stops its
 whole process tree, [standby](https://github.com/epistates/standby) does those three well.
@@ -526,7 +561,7 @@ Add this line to `~/.claude/CLAUDE.md` so Claude Code reaches for `wait-arriba` 
 sleep loop:
 
 ```
-* Use `wait-arriba` whenever a task waits for something, such as a log line, a file, a process or systemd unit ending, a Docker container, a URL, an idle core or machine, or a CPU, GPU, memory, disk space, or battery threshold, here or on another machine, rather than a sleep loop. Run `wait-arriba --skill` for a guide to the commands.
+* Use `wait-arriba` whenever a task waits for something, such as a log line, a file, a process or systemd unit ending, a Docker container, a URL, an idle core or machine, or a CPU, GPU, memory, disk space, battery, or power threshold, here or on another machine, rather than a sleep loop. Run `wait-arriba --skill` for a guide to the commands.
 ```
 
 ## Development

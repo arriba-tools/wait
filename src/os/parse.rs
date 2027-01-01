@@ -139,6 +139,21 @@ pub fn procargs2(buf: &[u8]) -> Option<String> {
     (!args.is_empty()).then(|| args.join(" "))
 }
 
+/// A number from a Mac's power controller, given its type. Apple silicon has `flt `. Intel Macs have
+/// fixed-point types such as `sp78` and `sp96`, whose last digit counts the bits of the fraction.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn smc_number(kind: [u8; 4], bytes: &[u8]) -> Option<f64> {
+    match kind {
+        [b'f', b'l', b't', b' '] => Some(f32::from_le_bytes(*bytes.first_chunk()?).into()),
+        [b's', b'p', _, fraction] => {
+            let bits = char::from(fraction).to_digit(16)?;
+            let value = i16::from_be_bytes(*bytes.first_chunk()?);
+            Some(f64::from(value) / f64::from(1u32 << bits))
+        }
+        _ => None,
+    }
+}
+
 /// The time each queue of a Raspberry Pi's GPU has been busy, with the time now, from the v3d
 /// driver's gpu_stats. Its columns are the queue, the time now, the jobs, and the time spent on them.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -158,12 +173,13 @@ pub fn awake_ms(now: i64, asleep: i64) -> i64 {
     (now - asleep).rem_euclid(1 << 32)
 }
 
-/// The GPUs nvidia-smi lists as `name, percent busy, MiB used, MiB in all`, without those that do
+/// The GPUs nvidia-smi lists as `name, percent busy, MiB used, MiB in all, watts`, without those that do
 /// not say how busy they are.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn nvidia_smi(text: &str) -> Vec<Gpu> {
     let gpu = |line: &str| {
-        let mut fields = line.rsplitn(4, ',').map(str::trim);
+        let mut fields = line.rsplitn(5, ',').map(str::trim);
+        let watts = fields.next()?.parse().ok();
         let mib = |field: Option<&str>| Some(field?.parse::<u64>().ok()? << 20);
         let (total, used) = (mib(fields.next()), mib(fields.next()));
         let percent = fields.next()?.parse().ok()?;
@@ -174,29 +190,55 @@ pub fn nvidia_smi(text: &str) -> Vec<Gpu> {
                 total,
                 available: total.saturating_sub(used),
             }),
+            watts,
         })
     };
     text.lines().filter_map(gpu).collect()
 }
 
-/// What the machine runs on, given the type and uevent of each entry in /sys/class/power_supply. The
-/// batteries of a mouse or keyboard are left out.
+/// A field of a power supply's uevent.
+fn field<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let mut lines = text.lines();
+    lines.find_map(|line| {
+        let line = line.strip_prefix("POWER_SUPPLY_")?;
+        Some(line.strip_prefix(name)?.strip_prefix('=')?.trim())
+    })
+}
+
+fn number(text: &str, name: &str) -> Option<f64> {
+    field(text, name)?.parse().ok()
+}
+
+/// The machine's own supplies, without the batteries of a mouse or keyboard, or one taken out.
+fn own_supplies(supplies: &[(String, String)]) -> impl Iterator<Item = &(String, String)> {
+    supplies.iter().filter(|(kind, text)| {
+        let taken_out = kind == "Battery" && field(text, "PRESENT") == Some("0");
+        field(text, "SCOPE") != Some("Device") && !taken_out
+    })
+}
+
+/// The watts the machine draws from its batteries, given what `power` is given. Plugged in, it also draws
+/// from the outlet, which nothing measures.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn draw(supplies: &[(String, String)]) -> Option<f64> {
+    if power(supplies).plugged_in {
+        return None;
+    }
+    let batteries = own_supplies(supplies).filter(|(kind, _)| kind == "Battery");
+    // These are in millionths of a watt, an amp, and a volt.
+    let watts = batteries.map(|(_, text)| match number(text, "POWER_NOW") {
+        Some(power) => Some(power.abs() / 1e6),
+        None => Some(number(text, "CURRENT_NOW")?.abs() * number(text, "VOLTAGE_NOW")? / 1e12),
+    });
+    watts.sum::<Option<f64>>().filter(|&watts| watts > 0.0)
+}
+
+/// What the machine runs on, given the type and uevent of each entry in /sys/class/power_supply.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn power(supplies: &[(String, String)]) -> Power {
-    fn field<'a>(text: &'a str, name: &str) -> Option<&'a str> {
-        let mut lines = text.lines();
-        lines.find_map(|line| {
-            let line = line.strip_prefix("POWER_SUPPLY_")?;
-            Some(line.strip_prefix(name)?.strip_prefix('=')?.trim())
-        })
-    }
-    let number = |text: &str, name: &str| field(text, name)?.parse::<f64>().ok();
-    let own = supplies
-        .iter()
-        .filter(|(_, text)| field(text, "SCOPE") != Some("Device"));
     let mut outside = Vec::new();
     let mut batteries = Vec::new();
-    for (kind, text) in own {
+    for (kind, text) in own_supplies(supplies) {
         match kind.as_str() {
             "Battery" => batteries.extend(number(text, "CAPACITY").map(|percent| (percent, text))),
             "UPS" => {}
@@ -334,8 +376,7 @@ mod tests {
 
     #[test]
     fn nvidia_smi_lists_gpus_that_say_how_busy_they_are() {
-        let text =
-            "NVIDIA GeForce RTX 4070, 7, 629, 12282\nQuadro, [N/A], 1, 2\nTesla, 50, [N/A], 8\n";
+        let text = "NVIDIA GeForce RTX 4070, 7, 629, 12282, 6.20\nQuadro, [N/A], 1, 2, 3\nTesla, 50, [N/A], 8, [N/A]\n";
         let gpus = nvidia_smi(text);
         assert_eq!(gpus.len(), 2);
         assert_eq!(gpus[0].name, "NVIDIA GeForce RTX 4070");
@@ -343,6 +384,7 @@ mod tests {
         assert_eq!(gpus[0].memory.unwrap().total, 12282 << 20);
         assert_eq!(gpus[0].memory.unwrap().used(), 629 << 20);
         assert_eq!((gpus[1].name.as_str(), gpus[1].memory), ("Tesla", None));
+        assert_eq!((gpus[0].watts, gpus[1].watts), (Some(6.2), None));
     }
 
     #[test]
@@ -375,6 +417,46 @@ mod tests {
         assert_eq!(read(&held), (true, Some((80.0, false))));
         assert_eq!(read(&[mouse]), (true, None));
         assert_eq!(read(&[]), (true, None));
+    }
+
+    #[test]
+    fn smc_numbers_are_floating_or_fixed_point() {
+        assert_eq!(smc_number(*b"flt ", &16.25f32.to_le_bytes()), Some(16.25));
+        assert_eq!(smc_number(*b"sp78", &[0x10, 0x40, 0]), Some(16.25));
+        assert_eq!(smc_number(*b"sp96", &[0x04, 0x10]), Some(16.25));
+        assert_eq!(smc_number(*b"sp78", &[0xff, 0x00]), Some(-1.0));
+        assert_eq!(smc_number(*b"sp78", &[0x10]), None);
+        assert_eq!(smc_number(*b"ui8 ", &[7, 0, 0, 0]), None);
+    }
+
+    #[test]
+    fn draw_is_what_the_batteries_give_off_while_unplugged() {
+        let read = |supplies: &[(&str, &str)]| {
+            let supply = |(kind, fields): &(&str, &str)| {
+                let lines = fields.split(' ').map(|f| format!("POWER_SUPPLY_{f}\n"));
+                (kind.to_string(), lines.collect())
+            };
+            draw(&supplies.iter().map(supply).collect::<Vec<_>>())
+        };
+        let in_power = (
+            "Battery",
+            "STATUS=Discharging CAPACITY=50 POWER_NOW=9500000",
+        );
+        let in_current = (
+            "Battery",
+            "STATUS=Discharging CAPACITY=50 CURRENT_NOW=-500000 VOLTAGE_NOW=12000000",
+        );
+        let mouse = ("Battery", "SCOPE=Device CAPACITY=9 POWER_NOW=1000000");
+        assert_eq!(read(&[in_power, mouse]), Some(9.5));
+        assert_eq!(read(&[in_power, in_current]), Some(15.5));
+        assert_eq!(read(&[("Mains", "ONLINE=1"), in_power]), None);
+        // One that does not say leaves the sum short.
+        let silent = ("Battery", "STATUS=Discharging CAPACITY=50");
+        assert_eq!(read(&[in_power, silent]), None);
+        let taken_out = ("Battery", "STATUS=Unknown PRESENT=0");
+        assert_eq!(read(&[in_power, taken_out]), Some(9.5));
+        assert_eq!(read(&[mouse]), None);
+        assert_eq!(read(&[]), None);
     }
 
     #[test]

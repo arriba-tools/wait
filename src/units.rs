@@ -54,6 +54,15 @@ pub fn percent(text: &str) -> Result<f64, String> {
     }
 }
 
+/// Power in watts, as `100W` or `100`.
+pub fn watts(text: &str) -> Result<f64, String> {
+    let number = text.trim().trim_end_matches(['W', 'w']).trim_end();
+    let value = number.parse().ok();
+    value
+        .filter(|value: &f64| value.is_finite() && *value >= 0.0)
+        .ok_or_else(|| format!("{text} is not a power such as 100W"))
+}
+
 /// A size in bytes, as `8GiB`, `8G`, `512MB`, or `4096`. K, M, G, and T alone are binary.
 pub fn size(text: &str) -> Result<u64, String> {
     let wrong = || format!("{text} is not a size such as 8GiB or 512MB");
@@ -77,11 +86,12 @@ pub fn size(text: &str) -> Result<u64, String> {
     Ok((value * scale) as u64)
 }
 
-/// A memory threshold, either a share of the total or an amount.
+/// A threshold, either a share of the total or an amount.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Amount {
     Percent(f64),
     Bytes(u64),
+    Watts(f64),
 }
 
 impl Amount {
@@ -89,7 +99,7 @@ impl Amount {
     pub fn measure(self, value: u64, total: u64) -> f64 {
         match self {
             Amount::Percent(_) => share(value, total),
-            Amount::Bytes(_) => value as f64,
+            Amount::Bytes(_) | Amount::Watts(_) => value as f64,
         }
     }
 
@@ -97,6 +107,7 @@ impl Amount {
         match self {
             Amount::Percent(pct) => pct,
             Amount::Bytes(bytes) => bytes as f64,
+            Amount::Watts(watts) => watts,
         }
     }
 }
@@ -106,6 +117,7 @@ impl std::fmt::Display for Amount {
         match self {
             Amount::Percent(pct) => write!(f, "{pct}%"),
             Amount::Bytes(bytes) => f.write_str(&bytes_text(*bytes)),
+            Amount::Watts(watts) => write!(f, "{watts} W"),
         }
     }
 }
