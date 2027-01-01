@@ -15,7 +15,7 @@ use crate::docker::{self, ContainerState};
 use crate::exec::{CannotRun, run_with_limit};
 use crate::http::{self, Answer, HttpQuery};
 use crate::os;
-use crate::stats::{Counters, Draw, Gpu, Power, Space};
+use crate::stats::{Counters, Draw, Energy, Gpu, Power, Space};
 
 /// Processes whose name, or whole command line with `full`, matches a regular expression.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -78,6 +78,9 @@ pub struct Probes {
     /// Read the power drawn by the machine, and with `gpus` by each of them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub draw: bool,
+    /// Read the energy the processor has used.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub energy: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<LogQuery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -220,6 +223,9 @@ pub struct Snapshot {
     /// A wait-arriba from before the power wait leaves this out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draw: Option<Draw>,
+    /// None where this user can't read it. An older wait-arriba leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub energy: Option<Energy>,
     #[serde(default)]
     pub log: Option<LogRead>,
     #[serde(default)]
@@ -322,6 +328,7 @@ pub fn take(probes: &Probes) -> Result<Snapshot> {
     let every_disk = probes.every_disk.then(every_disk);
     let power = probes.power.then(os::power);
     let draw = probes.draw.then(|| Draw { watts: os::draw() });
+    let energy = probes.energy.then(os::energy).flatten();
     let log = probes.log.as_ref().map(read_log).transpose()?;
     let http = probes.http.as_ref();
     let http = http.map(|query| http::ask(query, probes.command_limit()));
@@ -342,6 +349,7 @@ pub fn take(probes: &Probes) -> Result<Snapshot> {
         every_disk,
         power,
         draw,
+        energy,
         log,
         http,
     })

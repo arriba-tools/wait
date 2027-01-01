@@ -192,8 +192,9 @@ wait-arriba power --below 40W --for 30s --timeout 2h -- ./long-job
   holds for `--for`, 10 s unless set.
 - A Mac always gives its total. A Linux or Windows laptop gives it only on battery power, and a desktop
   never does. The wait fails at once where it can't be read.
-- `print` shows the total and what each NVIDIA GPU draws. In `--json` these are `power.watts` and
-  `watts` on each of `gpus`, `null` where they can't be read.
+- `print` shows the total and what each NVIDIA GPU draws, and on Windows what the processor draws. In
+  `--json` these are `power.watts`, `watts` on each of `gpus`, and `cpu.watts`, `null` where they can't
+  be read.
 
 ## Another Machine
 

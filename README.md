@@ -375,6 +375,10 @@ Core  CPUs  Kind         Busy
 9     9     performance  9%
 ```
 
+In `--json`, `watts` under `cpu` is what the processor alone draws, which only Windows lets every user
+read. It is the average between two readings of its meter, about `--interval` apart, and `null` where it
+can't be read.
+
 `--json` lists each GPU under `gpus` with its `name`, `busy_percent`, `memory`, which is `null` for one
 that shares the machine's memory, and `watts`, which is `null` for all but NVIDIA's. `gpus` is empty
 when none can be read.
@@ -520,6 +524,9 @@ more use than its work alone takes, since drawing a desktop wakes it often.
 A Mac measures its own total, plugged in or not. A Linux or Windows laptop is read only on battery
 power, from the rate its battery drains, and a desktop not at all. Linux also counts what the CPU
 package uses, but only for root, and that leaves out the rest of the machine.
+
+On Windows, `print` shows what the processor alone draws, from the performance counters named `Energy
+Meter`. Many processors have that meter, but not every machine passes it on.
 
 NVIDIA's `nvidia-smi` gives what each of its GPUs draws, which `print` shows with them. On Windows it
 leaves out two of the same model, which can't be told apart.

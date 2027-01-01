@@ -35,6 +35,7 @@ pub fn run(args: &PrintArgs, json: bool) -> Result<()> {
         every_disk: true,
         power: true,
         draw: true,
+        energy: true,
         ..Probes::default()
     };
     let first = source.take(&probes)?;
@@ -58,10 +59,15 @@ pub fn run(args: &PrintArgs, json: bool) -> Result<()> {
         every: second.every_disk.as_deref().map(sized),
     };
     let gpus = gpus.as_deref();
+    let energy = first.energy.zip(second.energy);
+    let cpu = energy.and_then(|(before, now)| now.watts(&before));
     match json {
-        true => print_json(&report(args, counters, &usage, &disks, gpus, &second)),
+        true => print_json(&report(args, counters, &usage, cpu, &disks, gpus, &second)),
         false => {
-            println!("{}", text(args, counters, &usage, &disks, gpus, &second));
+            println!(
+                "{}",
+                text(args, counters, &usage, cpu, &disks, gpus, &second)
+            );
             Ok(())
         }
     }
@@ -115,6 +121,7 @@ fn report(
     args: &PrintArgs,
     counters: &Counters,
     usage: &Usage,
+    cpu_watts: Option<f64>,
     disks: &Disks,
     gpus: Option<&[(&Gpu, f64)]>,
     now: &Snapshot,
@@ -137,6 +144,7 @@ fn report(
             "busy_percent": round(usage.all()),
             "cpus": counters.cpus.len(),
             "cores": counters.cores.len(),
+            "watts": cpu_watts.map(round),
         },
         "cores": counters.cores.iter().map(|core| json!({
             "cpus": core.cpus,
@@ -156,6 +164,7 @@ fn text(
     args: &PrintArgs,
     counters: &Counters,
     usage: &Usage,
+    cpu_watts: Option<f64>,
     disks: &Disks,
     gpus: Option<&[(&Gpu, f64)]>,
     now: &Snapshot,
@@ -166,12 +175,16 @@ fn text(
         out += &format!("On {host}\n");
     }
     out += &format!(
-        "CPU     {:.1}% busy over {}, {} CPUs in {} cores\n",
+        "CPU     {:.1}% busy over {}, {} CPUs in {} cores",
         usage.all(),
         duration_text(args.interval),
         counters.cpus.len(),
         counters.cores.len()
     );
+    if let Some(watts) = cpu_watts {
+        out += &format!(", {watts:.1} W");
+    }
+    out.push('\n');
     out += &format!(
         "Memory  {} used of {} ({:.1}%), {} available\n",
         bytes_text(memory.used()),

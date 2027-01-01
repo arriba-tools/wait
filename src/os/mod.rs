@@ -13,6 +13,7 @@
 //! - `mounts()`, the path of every disk this machine can write to, without network drives
 //! - `power()`, whether the machine is plugged in, and the charge of its battery if it has one
 //! - `draw()`, the watts the whole machine draws, or None where nothing measures all of it
+//! - `energy()`, the energy the processor has used, or None where this user can't read it
 //! - `PidWatch`, which sleeps until a watched process exits
 
 use std::path::PathBuf;

@@ -12,7 +12,9 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use super::{ProcInfo, parse};
-use crate::stats::{Core, Counters, CpuTime, Gpu, Kind, Load, Memory, Power, Space, group_cores};
+use crate::stats::{
+    Core, Counters, CpuTime, Energy, Gpu, Kind, Load, Memory, Power, Space, group_cores,
+};
 use crate::units::cpu_list;
 
 pub fn counters() -> Result<Counters> {
@@ -224,6 +226,11 @@ pub fn power() -> Power {
 
 pub fn draw() -> Option<f64> {
     parse::draw(&supplies())
+}
+
+/// Only root may read the count Linux keeps.
+pub fn energy() -> Option<Energy> {
+    None
 }
 
 /// The type and uevent of each power supply.

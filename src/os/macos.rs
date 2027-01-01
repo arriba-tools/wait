@@ -9,7 +9,9 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use super::{ProcInfo, parse};
-use crate::stats::{Battery, Core, Counters, CpuTime, Gpu, Kind, Load, Memory, Power, Space};
+use crate::stats::{
+    Battery, Core, Counters, CpuTime, Energy, Gpu, Kind, Load, Memory, Power, Space,
+};
 
 unsafe extern "C" {
     fn mach_host_self() -> libc::mach_port_t;
@@ -516,6 +518,10 @@ pub fn draw() -> Option<f64> {
     };
     let watts = parse::smc_number(described.kind.to_be_bytes(), &read.ask()?.bytes)?;
     (watts.is_finite() && watts > 0.0).then_some(watts)
+}
+
+pub fn energy() -> Option<Energy> {
+    None
 }
 
 /// The BSD info of a process, which carries its parent, name, and state.
