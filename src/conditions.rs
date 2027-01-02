@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, bail};
 use regex::Regex;
 use serde_json::json;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use crate::docker::{Container, ContainerState};
@@ -45,6 +45,47 @@ impl Held {
     }
 }
 
+/// The average of a share over the time before now, in which bursts and lulls even out.
+struct Average {
+    over: Duration,
+    /// When the first reading began.
+    since: Option<Duration>,
+    /// Shares, each with the span it was measured over, or with one moment as both ends.
+    readings: VecDeque<(Span, f64)>,
+}
+
+impl Average {
+    fn new(over: Duration) -> Average {
+        Average {
+            over,
+            since: None,
+            readings: VecDeque::new(),
+        }
+    }
+
+    /// Add a share, and return the average with whether the readings reach back far enough yet.
+    fn add(&mut self, share: f64, mut span: Span) -> (f64, bool) {
+        if span.from < span.to
+            && let Some((last, _)) = self.readings.back()
+        {
+            // Time in which nothing could be measured belongs to the next reading.
+            span.from = last.to;
+        }
+        let since = *self.since.get_or_insert(span.from);
+        self.readings.push_back((span, share));
+        let start = span.to.saturating_sub(self.over);
+        self.readings.retain(|(reading, _)| reading.to >= start);
+        let weight = |reading: &Span| match reading.from < reading.to {
+            true => (reading.to - reading.from.max(start)).as_secs_f64(),
+            false => 1.0,
+        };
+        let total: f64 = self.readings.iter().map(|(span, _)| weight(span)).sum();
+        let sum: f64 = self.readings.iter().map(|(s, x)| x * weight(s)).sum();
+        let average = if total > 0.0 { sum / total } else { share };
+        (average, span.to.saturating_sub(since) >= self.over)
+    }
+}
+
 /// An amount to be above or below.
 struct Threshold {
     above: bool,
@@ -79,6 +120,13 @@ fn for_text(need: Duration) -> String {
     match need.is_zero() {
         true => String::new(),
         false => format!(" for {}", duration_text(need)),
+    }
+}
+
+fn time_text(need: Duration, average: Option<Duration>) -> String {
+    match average {
+        Some(over) => format!(" on average over {}", duration_text(over)),
+        None => for_text(need),
     }
 }
 
@@ -823,6 +871,7 @@ pub struct Cpu {
     pub cpus: Option<Vec<usize>>,
     pub need: Duration,
     held: Held,
+    average: Option<Average>,
 }
 
 impl Cpu {
@@ -833,7 +882,17 @@ impl Cpu {
             cpus,
             need,
             held: Held::default(),
+            average: None,
         }
+    }
+
+    pub fn averaged(mut self, over: Option<Duration>) -> Cpu {
+        self.average = over.map(Average::new);
+        self
+    }
+
+    fn time(&self) -> String {
+        time_text(self.need, self.average.as_ref().map(|average| average.over))
     }
 
     fn scope(&self) -> String {
@@ -845,12 +904,7 @@ impl Cpu {
 
 impl Condition for Cpu {
     fn describe(&self) -> String {
-        format!(
-            "CPU use{} {}{}",
-            self.scope(),
-            self.limit,
-            for_text(self.need)
-        )
+        format!("CPU use{} {}{}", self.scope(), self.limit, self.time())
     }
 
     fn probes(&self) -> Probes {
@@ -873,7 +927,20 @@ impl Condition for Cpu {
             Some(cpus) => usage.over(cpus),
             None => usage.all(),
         };
-        if !self.held.note(self.limit.holds(busy), span, self.need) {
+        let (busy, held) = match &mut self.average {
+            Some(average) => {
+                if !usage.counted(self.cpus.as_deref()) {
+                    return Ok(Step::Waiting("measuring".into()));
+                }
+                let (busy, covered) = average.add(busy, span);
+                (busy, covered && self.limit.holds(busy))
+            }
+            None => {
+                let holds = self.limit.holds(busy);
+                (busy, self.held.note(holds, span, self.need))
+            }
+        };
+        if !held {
             return Ok(Step::Waiting(format!("CPU use at {}", pct(busy))));
         }
         Ok(Step::Met(Outcome {
@@ -882,7 +949,7 @@ impl Condition for Cpu {
                 self.scope(),
                 pct(busy),
                 self.limit,
-                for_text(self.need)
+                self.time()
             ),
             detail: json!({ "percent": busy }),
             ..Outcome::default()
@@ -962,6 +1029,9 @@ pub struct Gpu {
     pub name: Option<Regex>,
     pub need: Duration,
     held: Held,
+    over: Option<Duration>,
+    /// One for each GPU, by its name and its place among those of that name.
+    averages: HashMap<(String, usize), Average>,
 }
 
 impl Gpu {
@@ -975,7 +1045,18 @@ impl Gpu {
             name: name.map(regex).transpose()?,
             need,
             held: Held::default(),
+            over: None,
+            averages: HashMap::new(),
         })
+    }
+
+    pub fn averaged(mut self, over: Option<Duration>) -> Gpu {
+        self.over = over;
+        self
+    }
+
+    fn time(&self) -> String {
+        time_text(self.need, self.over)
     }
 
     fn matches(&self, name: &str) -> bool {
@@ -987,7 +1068,7 @@ impl Condition for Gpu {
     fn describe(&self) -> String {
         let scope = self.name.as_ref();
         let scope = scope.map_or(String::new(), |name| format!(" on {name}"));
-        format!("GPU use{scope} {}{}", self.limit, for_text(self.need))
+        format!("GPU use{scope} {}{}", self.limit, self.time())
     }
 
     fn probes(&self) -> Probes {
@@ -1017,17 +1098,46 @@ impl Condition for Gpu {
         used.retain(|(gpu, _)| self.matches(&gpu.name));
         let wanted = gpus.iter().filter(|gpu| self.matches(&gpu.name)).count();
         let all_read = before.len() == gpus.len() && used.len() == wanted;
+        let sampled = |gpu: &crate::stats::Gpu| matches!(gpu.load, Load::Percent(_));
+        let at_end = used.iter().any(|(gpu, _)| sampled(gpu));
+        let mut covered = true;
+        if let Some(over) = self.over {
+            let mut seen = HashMap::new();
+            let mut earlier = std::mem::take(&mut self.averages);
+            let mut reaching = Vec::new();
+            for (gpu, busy) in &mut used {
+                let place = seen.entry(&gpu.name).or_insert(0);
+                let key = (gpu.name.clone(), *place);
+                *place += 1;
+                let mut average = earlier.remove(&key).unwrap_or(Average::new(over));
+                let from = if sampled(gpu) { span.to } else { span.from };
+                let (share, reaches) = average.add(*busy, Span { from, ..span });
+                *busy = share;
+                self.averages.insert(key, average);
+                if reaches {
+                    reaching.push((*gpu, share));
+                }
+            }
+            covered = match self.limit.above {
+                true => !reaching.is_empty(),
+                false => reaching.len() == used.len(),
+            };
+            if covered {
+                used = reaching;
+            }
+        }
         let busiest = used.iter().max_by(|a, b| a.1.total_cmp(&b.1));
         // A GPU that was not read may be a busy one.
         let Some(&(gpu, busy)) = busiest.filter(|_| all_read || self.limit.above) else {
             self.held = Held::default();
+            self.averages.clear();
             return Ok(Step::Waiting("no GPU reading".into()));
         };
         let holds = self.limit.holds(busy);
-        let mut loads = used.iter().map(|(gpu, _)| &gpu.load);
-        let held = match loads.any(|load| matches!(load, Load::Percent(_))) {
-            true => self.held.note_at(holds, span, self.need),
-            false => self.held.note(holds, span, self.need),
+        let held = match (self.over, at_end) {
+            (Some(_), _) => covered && holds,
+            (None, true) => self.held.note_at(holds, span, self.need),
+            (None, false) => self.held.note(holds, span, self.need),
         };
         if !held {
             return Ok(Step::Waiting(format!("{} at {}", gpu.name, pct(busy))));
@@ -1038,7 +1148,7 @@ impl Condition for Gpu {
                 gpu.name,
                 pct(busy),
                 self.limit,
-                for_text(self.need)
+                self.time()
             ),
             detail: json!({ "gpu": gpu.name, "percent": busy }),
             ..Outcome::default()
@@ -1365,6 +1475,20 @@ mod tests {
     }
 
     #[test]
+    fn a_cpu_average_is_over_the_whole_time() {
+        // CPU 1 runs at 50% for 2 s and at 2% from then on: (50 + 3 * 2) / 4 = 14% after 5 s.
+        let mut script = busy_script(3, 9);
+        let mut cpu = Cpu::new(false, 20.0, Some(vec![1]), Duration::from_secs(10));
+        cpu = cpu.averaged(Some(Duration::from_secs(4)));
+        let (ended, waited) = drive(&mut cpu, &Guards::default(), &mut script, None, None);
+        assert_eq!(
+            met(ended).summary,
+            "CPU use on CPUs 1 is at 14.0%, below 20% on average over 4s"
+        );
+        assert_eq!(waited, Duration::from_secs(5));
+    }
+
+    #[test]
     fn a_cpu_wait_on_a_missing_cpu_fails() {
         let mut idle = Cpu::new(false, 5.0, Some(vec![1, 9]), Duration::ZERO);
         let limits = crate::wait::Limits {
@@ -1444,6 +1568,141 @@ mod tests {
             ("GeForce RTX is at 60.0%, above 1% for 2s".into(), 3)
         );
         assert!(Gpu::new(true, 1.0, Some("(".into()), Duration::ZERO).is_err());
+    }
+
+    #[test]
+    fn an_average_counts_only_what_falls_in_its_time() {
+        let at = |from, to| Span {
+            from: Duration::from_secs(from),
+            to: Duration::from_secs(to),
+        };
+        // 1 s of 100% and 2 s of 0% are in the last 3 s.
+        let mut spans = Average::new(Duration::from_secs(3));
+        assert_eq!(spans.add(100.0, at(0, 2)), (100.0, false));
+        let (share, covered) = spans.add(0.0, at(2, 4));
+        assert!(covered && (share - 100.0 / 3.0).abs() < 1e-9, "{share}");
+        let mut moments = Average::new(Duration::from_secs(3));
+        assert_eq!(moments.add(0.0, at(10, 10)), (0.0, false));
+        assert_eq!(moments.add(100.0, at(20, 20)), (100.0, true));
+    }
+
+    #[test]
+    fn checks_between_two_ticks_do_not_lower_a_cpu_average() {
+        // The counters move at every third check, and the CPU is busy all along.
+        let script =
+            || Script::new((0..20).map(|n| Some(counters_at(n / 3, [n / 3 * 100, 0, 0, 0]))));
+        let wait = |above, limit| {
+            let cpu = Cpu::new(above, limit, Some(vec![0]), Duration::ZERO);
+            let mut cpu = cpu.averaged(Some(Duration::from_secs(5)));
+            drive(&mut cpu, &Guards::default(), &mut script(), Some(18), None).0
+        };
+        assert!(matches!(wait(false, 90.0), Ended::TimedOut(_)));
+        assert!(met(wait(true, 90.0)).summary.contains("at 100.0%"));
+    }
+
+    fn gpus_of(loads: &[(&str, crate::stats::Load)]) -> Option<Snapshot> {
+        let gpu = |(name, load): &(&str, crate::stats::Load)| crate::stats::Gpu {
+            name: name.to_string(),
+            load: load.clone(),
+            memory: None,
+            watts: None,
+        };
+        Some(Snapshot {
+            gpus: Some(loads.iter().map(gpu).collect()),
+            ..Snapshot::default()
+        })
+    }
+
+    #[test]
+    fn a_gpu_that_comes_and_goes_leaves_the_average_of_another() {
+        let (busy, idle) = (Load::Percent(100.0), Load::Percent(0.0));
+        let both = [("A", busy), ("B", idle)];
+        let mut script = Script::new((0..9).map(|n| gpus_of(&both[..1 + n % 2])));
+        let mut gpu = Gpu::new(true, 90.0, None, Duration::ZERO).unwrap();
+        gpu = gpu.averaged(Some(Duration::from_secs(3)));
+        let (ended, waited) = drive(&mut gpu, &Guards::default(), &mut script, None, None);
+        assert!(met(ended).summary.starts_with("A is at 100.0%"));
+        assert_eq!(waited, Duration::from_secs(4));
+    }
+
+    #[test]
+    fn a_sampled_gpu_does_not_change_how_another_is_weighed() {
+        // Seven checks go unanswered while the first GPU is idle, so they count as 8 s of it.
+        let answers = (0..12).map(|second| {
+            let busy = i64::from(second).saturating_sub(8).max(0);
+            let engines = Load::Engines(vec![(busy, second.into())]);
+            let gpus = [("A", engines), ("B", Load::Percent(0.0))];
+            gpus_of(&gpus).filter(|_| !(1..8).contains(&second))
+        });
+        let mut gpu = Gpu::new(true, 50.0, None, Duration::ZERO).unwrap();
+        gpu = gpu.averaged(Some(Duration::from_secs(10)));
+        let mut script = Script::new(answers.collect::<Vec<_>>());
+        let (ended, _) = drive(
+            &mut gpu,
+            &Guards::default(),
+            &mut script,
+            Some(11),
+            Some(20),
+        );
+        assert!(
+            matches!(&ended, Ended::TimedOut(status) if status == "A at 30.0%"),
+            "{ended:?}"
+        );
+    }
+
+    #[test]
+    fn a_gpu_average_evens_out_bursts() {
+        let wait = |above, limit, over, busy: &[f64]| {
+            let mut gpu = Gpu::new(above, limit, None, Duration::from_secs(10)).unwrap();
+            gpu = gpu.averaged(Some(Duration::from_secs(over)));
+            let mut script = Script::new(busy.iter().map(|&busy| gpus_at(busy)));
+            let (ended, waited) = drive(&mut gpu, &Guards::default(), &mut script, None, None);
+            (met(ended).summary, waited.as_secs())
+        };
+        // The first check only starts the count.
+        let flips = [50.0, 100.0, 0.0, 100.0, 0.0, 100.0];
+        assert_eq!(
+            wait(true, 40.0, 4, &flips),
+            (
+                "GeForce RTX is at 60.0%, above 40% on average over 4s".into(),
+                5
+            )
+        );
+        // A burst counts until it is older than the average reaches.
+        let burst = [4.0, 100.0, 4.0, 4.0, 4.0, 4.0];
+        let (summary, waited) = wait(false, 10.0, 3, &burst);
+        assert_eq!(
+            summary,
+            "GeForce RTX is at 4.0%, below 10% on average over 3s"
+        );
+        assert_eq!(waited, 5);
+    }
+
+    #[test]
+    fn gpus_that_take_turns_are_averaged_apart() {
+        let gpu = |name: &str, percent| crate::stats::Gpu {
+            name: name.to_string(),
+            load: crate::stats::Load::Percent(percent),
+            memory: None,
+            watts: None,
+        };
+        let turns = (0..9).map(|check| {
+            let first = if check % 2 == 0 { 100.0 } else { 0.0 };
+            Some(Snapshot {
+                gpus: Some(vec![gpu("A", first), gpu("B", 100.0 - first)]),
+                ..Snapshot::default()
+            })
+        });
+        let mut both = Gpu::new(true, 90.0, None, Duration::ZERO).unwrap();
+        both = both.averaged(Some(Duration::from_secs(3)));
+        let (ended, _) = drive(
+            &mut both,
+            &Guards::default(),
+            &mut Script::new(turns),
+            Some(8),
+            None,
+        );
+        assert!(matches!(ended, Ended::TimedOut(status) if status.ends_with("at 50.0%")));
     }
 
     #[test]

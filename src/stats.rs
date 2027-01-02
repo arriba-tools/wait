@@ -178,6 +178,13 @@ impl Usage {
         Usage { ticks }
     }
 
+    /// Whether the counters of these CPUs, or of any, moved at all. They tick some 100 times a second.
+    pub fn counted(&self, cpus: Option<&[usize]>) -> bool {
+        let among = |cpu: &usize| cpus.is_none_or(|cpus| cpus.contains(cpu));
+        let mut ticks = self.ticks.iter().filter(|(cpu, _)| among(cpu));
+        ticks.any(|(_, (_, total))| *total > 0)
+    }
+
     /// The percentage of the span `cpu` was busy, or 0 when no time passed on it.
     pub fn cpu(&self, cpu: usize) -> f64 {
         self.over(&[cpu])

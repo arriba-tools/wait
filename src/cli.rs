@@ -335,6 +335,10 @@ pub struct CpuArgs {
     #[arg(long = "for", value_name = "DURATION", default_value = "10s", value_parser = units::duration)]
     pub hold: Duration,
 
+    /// Compare the average over this long, rather than every check during --for
+    #[arg(long, value_name = "DURATION", conflicts_with = "hold", value_parser = units::duration)]
+    pub average: Option<Duration>,
+
     #[command(flatten)]
     pub common: Common,
 }
@@ -386,6 +390,10 @@ pub struct GpuArgs {
     /// How long GPU use must stay there
     #[arg(long = "for", value_name = "DURATION", default_value = "10s", value_parser = units::duration)]
     pub hold: Duration,
+
+    /// Compare the average over this long, rather than every check during --for
+    #[arg(long, value_name = "DURATION", conflicts_with = "hold", value_parser = units::duration)]
+    pub average: Option<Duration>,
 
     #[command(flatten)]
     pub common: Common,
