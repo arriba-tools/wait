@@ -137,6 +137,7 @@ wait-arriba mem --available-above 8GiB --for 1m --timeout 1h
 wait-arriba mem --used-below 50% --timeout 1h
 wait-arriba gpu --below 10% --for 30s --timeout 2h -- ./render
 wait-arriba gpu --above 50% --name RTX --timeout 10m
+wait-arriba gpu --below 5% --average 2m --name RTX --timeout 2h
 ```
 
 - `print` shows the numbers these waits compare against: each core's CPUs and how busy each one
@@ -154,6 +155,8 @@ wait-arriba gpu --above 50% --name RTX --timeout 10m
 - `gpu` measures the busiest GPU, or the busiest whose name matches `--name`. It fails at once where
   no GPU can be read. Apple's GPUs, and Intel's on Linux, count as busy whenever they are awake.
 - A busy check during `--for` starts the count again, so a short burst is never averaged away.
+- `cpu` and `gpu` take `--average 30s` in place of `--for` to compare the average over that long. Use
+  it for work that comes in bursts, such as a render that leaves the GPU idle between frames.
 
 ## Disk Space
 

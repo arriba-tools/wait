@@ -250,6 +250,7 @@ wait-arriba cpu <--below <PERCENT> | --above <PERCENT>> [OPTIONS]
 | `--above <PERCENT>` | Waits for CPU use above it |
 | `--cpus <LIST>` | Measures only these CPUs, as in `2` or `0-3,8` |
 | `--for <DURATION>` | How long CPU use must stay there, 10 s by default |
+| `--average <DURATION>` | Compares the average over this long instead, so bursts and lulls even out |
 
 ### mem
 
@@ -281,11 +282,18 @@ wait-arriba gpu <--below <PERCENT> | --above <PERCENT>> [OPTIONS]
 | `--above <PERCENT>` | Waits for the use of any GPU above it |
 | `--name <PATTERN>` | Measures only GPUs whose name matches, as in `RTX` |
 | `--for <DURATION>` | How long GPU use must stay there, 10 s by default |
+| `--average <DURATION>` | Compares the average over this long instead, so bursts and lulls even out |
 
 Start a render once the GPU is free:
 
 ```
 wait-arriba gpu --below 10% --for 30s --timeout 2h -- ./render
+```
+
+A render that works in bursts drops to 0% between them. Find out when it has run dry:
+
+```
+wait-arriba gpu --below 5% --average 2m --name RTX
 ```
 
 The wait fails at once on a machine with no GPU it [can read](#gpus).

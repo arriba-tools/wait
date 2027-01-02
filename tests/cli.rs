@@ -973,3 +973,16 @@ fn an_http_wait_asks_from_the_other_machine() {
         (&"v1".into(), &"v2".into())
     );
 }
+
+#[test]
+fn a_cpu_average_takes_the_place_of_for() {
+    let average = |more: &[&str]| {
+        let args = ["cpu", "--above", "0%", "--average", "2s"];
+        wait_arriba(&[&args[..], more].concat())
+    };
+    let over = average(&["--timeout", "30s"]);
+    assert_eq!(code(&over), 0, "{over:?}");
+    let said = String::from_utf8_lossy(&over.stderr).into_owned() + &stdout(&over);
+    assert!(said.contains("on average over 2s"), "{said}");
+    assert_eq!(code(&average(&["--for", "5s"])), 2);
+}

@@ -165,7 +165,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             };
             let cpus = a.cpus.map(|set| set.0);
             (
-                Box::new(cond::Cpu::new(above, limit, cpus, a.hold)),
+                Box::new(cond::Cpu::new(above, limit, cpus, a.hold).averaged(a.average)),
                 a.common,
             )
         }
@@ -194,7 +194,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 _ => unreachable!("clap requires --below or --above"),
             };
             (
-                Box::new(cond::Gpu::new(above, limit, a.name, a.hold)?),
+                Box::new(cond::Gpu::new(above, limit, a.name, a.hold)?.averaged(a.average)),
                 a.common,
             )
         }
